@@ -382,10 +382,12 @@ TiledAdaptiveMesh<T, D, R, cell_based>::Item::split(bool rm_parent, int message)
 	int off0 = off; uint64_t toff = tile->toff; storage->inc_rank(toff, off0);  CreatorInfo cr(rank(), message, 0);
 	auto &add_tbl = patch_other(toff).table;  for(int i=0; i<(1<<D); i++) add_tbl[off0+i] = cr;
 	if(!cell_based){  // соседи по кубу 3х3х... с отрицательными смещениями
-		int z0 = (1<<(D*(R+1)))-(1<<R*D),  dz[D];  ZCurve32<D> Z(z0+off0, R+1);  for(int i=0; i<D; i++) dz[i] = int(Z.left(i).off) - z0 - off0;
+		int z0 = (1<<(D*(R+1)))-(1<<R*D),  dz[D];  ZCurve32<D> Z(z0+off0, R+1);
+		for(int i=0; i<D; i++) dz[i] = int(Z.left(i).off) - z0 - off0;
 		Ind<D> p0 = storage->coords[off0], tpos = storage->toff2tpos(toff);
 		for(Ind<D> dp: irange<D>(-1, 2)){
-			int z = off0;  bool ok = false;  for(int i=0; i<D; i++){ if(dp[i]<0){ z += dz[i]; ok = true; } else z += 1<<i; }  if(!ok) continue;
+			int z = off0;  bool ok = false;  for(int i=0; i<D; i++){ if(dp[i]<0){ z += dz[i]; ok = true; } else z += dp[i]<<i; }
+			if(!ok) continue;
 			if(0<=z && z<(1<<R*D)) /*if(!tile->usage[z])*/ add_tbl[z] = cr;  // всегда добавляем узел, даже если он есть - что бы его не убило
 			else {  // попали в соседний тайл
 				Ind<D> tpos2 = tpos;  for(int i=0; i<D; i++) if(p0[i]+dp[i]<0) tpos2[i]--;
