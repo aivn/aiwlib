@@ -81,8 +81,8 @@ namespace aiw{
 		//------------------  инициализация  -----------------------------------
 		TiledAdaptiveMesh() = default;
 		
-		void init(const Ind<D> &tbox_, Vecf<D> step=Vecf<D>(1.f));  ///< инициализирует сетку нулевого ранга разбиения, принимает размер сетки в ТАЙЛАХ и шаг
-		TiledAdaptiveMesh(const Ind<D> &tbox_, Vecf<D> step=Vecf<D>(1.f)){ init(tbox_, step); }
+		void init(const Ind<D> &tbox_, Vecf<D> step=vecf(1.f));  ///< инициализирует сетку нулевого ранга разбиения, принимает размер сетки в ТАЙЛАХ и шаг
+		TiledAdaptiveMesh(const Ind<D> &tbox_, Vecf<D> step=vecf(1.f)){ init(tbox_, step); }
 
 		int add_stencil(const std::vector<Ind<D> > &stencil);  ///< добавляет шаблон в таблицу, возвращает stencilID>=0
 
@@ -95,7 +95,7 @@ namespace aiw{
 		template <typename Func, typename Fout> void dump2msh(Func func, Fout &&fout, std::string head="") const;  ///< func(const T&) ==> Vecf<V>
 		template <typename Func, typename Fout> void dump2msh(Func func, Fout &fout, std::string head="") const { dump2msh(func, std::move(fout), head); }
 
-		Ind<D>  bbox(int rank=0) const { return tbox*(1<<(R+rank)); }        ///< размер сетки на ранге разбиения rank
+		Ind<D>  bbox(int rank=0) const { return tbox*(1<<(R+rank)); }        ///< размер сетки в ячейках на ранге разбиения rank
 		Indl<2> size(uint32_t rmask=~0, uint64_t gmask=~uint64_t(0)) const;  ///< число узлов/ячеек и тайлов отвечающих критериям rmask, gmask
 		BitMask64 ranks() const;                                             ///< ранги разбиения сетки на которых есть ячейки
 		
@@ -136,8 +136,8 @@ namespace aiw{
 		template <typename Func> void for_ghosts(Func func, uint32_t rmask=~0, uint64_t groups=~uint64_t(0));
 
 		/**
-		 * @brief Аналогично for_each применяет пользовательскую void func(T& cell, Item &item) к узлам  попадающим в область тайла с нулевым уровнем разбиения (дерево в лесу)
-		 находящимся в позиции tpos0. Обход идет последовательно согласно Z-кривой и проводится в две стадии:
+		 * @brief Аналогично for_each применяет пользовательскую void func(T& cell, Item &item) к узлам  попадающим в область тайла
+		 с нулевым уровнем разбиения (дерево в лесу) находящимся в позиции tpos0. Обход идет последовательно согласно Z-кривой и проводится в две стадии:
 		 * 1) перестроение сетки --- обходятся узлы имеющие ранг из битовой маски rmask, битовая маска groups позволяет отсекать тайлы не имеющие
 		 *    ни одного узла с такими группами, проверка и задание groups (через Item) лежит на пользователе, Item позволяет перестраивать сетку;
 		 * 2) фиксация изменений --- обходятся все новые узлы созданные после перестроения сетки;  затем удаляются пустые тайлы
@@ -202,10 +202,10 @@ namespace aiw{
 			uint64_t groups;    ///< при входе в лямбда-функцию пользователя содержит объединение групп тайла  и позволяет их изменить
 			CreatorInfo cinfo;  ///< информация о создателе (определена только для второго прохода)
 			
-			int rank() const { return tile->rank(); }                           ///< ранг узла
-			Ind<D> pos() const { return tpos*(1<<R) + storage->coords[off]; }   ///< позиция узла на глобальной сетке соответствующего ранга
+			int rank() const { return tile->rank(); }                            ///< ранг узла
+			Ind<D> pos() const { return tpos*(1<<R) + storage->coords[off]; }    ///< позиция узла на глобальной сетке соответствующего ранга
 			Vecf<D> coord() const { return bmin+(storage->coords[off]&step_); }  ///< координаты узла 
-			int Dbits() const { return off&((1<<D)-1); }                        ///< последние D бит оффсета, м.б. полезно для нумерации шаблонов
+			int Dbits() const { return off&((1<<D)-1); }                         ///< последние D бит оффсета, м.б. полезно для нумерации шаблонов
 
 			
 			void stencil(int stID){  ///< Настраивает Item для доступа к соседям по шаблону stID
@@ -215,10 +215,10 @@ namespace aiw{
 			int size() const { return stencil_sz; }    ///< число узлов в шаблоне
 			int srank;                                 ///< ранг последнего элемента шаблона к которому был произведен доступ через operator []
 			uint64_t smask;                            ///< если srank=rank()+1 то содержит информацию о существующих по чанку элементах
-			BitMask64 gmask;                           ///< если srank=rank()+1 то содержит информацию о ближайших по чанку элементах
+			BitMask64 gmask;                           ///< если srank=rank()+1 то содержит информацию о ближайших по чанку элементах ???
 			const T* operator [] (int cID) noexcept {  ///< доступ к элементу шаблона номер cID, если такого узла нет возвращает nullptr
-				current_cID = cID; stencil_node_t sn = snodes[cID]; return cube[sn.tID]->data+sn.off;  // штатное поведение, целевой элемент есть, общую реализацию см. BItem[]
-			}
+				current_cID = cID; stencil_node_t sn = snodes[cID]; return cube[sn.tID]->data+sn.off;  
+			}  // штатное поведение, целевой элемент есть, общую реализацию см. BItem[]
 			Vecf<D> step() const { return step_; }    ///< шаг сетки на данном ранге разбиения
 			Vecf<D> rstep() const { return rstep_; }  ///< обратный шаг сетки на данном ранге разбиения
 			Vecf<D> delta_r0(int cID) const { return storage->stencils[current_stID].stencil[cID]&step_; }  ///< смещение к соседу по текущему шаблону
@@ -228,7 +228,7 @@ namespace aiw{
 			// тут бы надо получать доступ к массиву нижележащих ячеек? Как то помечать какие ячейки активны, или считаем что слишком большого счкачка по рангу быть не может?
 			
 			bool check_dec_rank() const { return cell_based || (tile->rank() && !Dbits()); }  ///< проверяет возможность существования узла с рангом на единицу меньше
-			void remove(){ if(!storage->fix_mode) patch_self().table[off]; }                  ///< удаляет текущий узел !!! никаких ограничений нет, можно пробить в сетке дырку !!!
+			void remove(){ if(!storage->fix_mode) patch_self().table[off]; } ///< удаляет текущий узел !!! никаких ограничений нет, можно пробить в сетке дырку !!!
 			void add_item(const Ind<D> &dpos, int drank, int message=0);  ///< создает узел с рангом rank+drank и смещенной на dpos на ранге rank+drank
 			bool new_item() const { return storage->fix_mode; }           ///< информирует о втором проходе (это новый узел)
 			bool ghost() const { return tile->ghost_tID>=0 && storage->ghost_tiles[tile->ghost_tID].usage[off]; }  ///< это ghost ячейка
@@ -236,8 +236,8 @@ namespace aiw{
 
 			// split выполняется всегда, join м.б. отменен созданием элемента со стороны или контролем ранга разбиения или через гало
 			bool split(bool rm_parent=true, int message=0);  ///< разбивает ячейку на 2^D ячеек или узел на 3^D узлов, опционально можно отключать удаление родителя
-			bool join(int message=0);  ///< объединяет 2^D ячеек или 3^D узлов, объединяемые элементы должны иметь одинаковый rank>0, метод должен вызываться для каждого элемента
-			uint64_t bmask(bool out_border) const { return out_border?out_border_mask():0; }  ///<  расположение соседей  за границей
+			bool join(int message=0);  ///< для cell_based объединяет 2^D ячеек, для node_based уничтожает узел и по возможности создает узел с S-1 объединяемые элементы должны иметь одинаковый rank>0, метод должен вызываться для каждого элемента
+			uint64_t bmask(bool out_border) const { return out_border?out_border_mask():0; }  ///<  расположение соседей  за границей ???
 			const T* chunk(){ int f = off&~dbits; smask = tile->usage.get_chunk(D, f); return tile->data+f; }  ///< возвращает указатель на группу элементов, устанавливает smask
 			const T* get_neig_by_chunk(int axis) const { int f = off^(1<<axis);  return tile->usage[f]? tile->data+f: nullptr; }  ///< сосед по chunk-у вдоль axis
 			// bool check(uint64_t tf, int f) const { return tile->toff==tf && off==f; }

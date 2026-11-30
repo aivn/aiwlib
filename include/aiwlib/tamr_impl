@@ -192,7 +192,7 @@ TiledAdaptiveMesh<T, D, R, cell_based>::dump2msh(Func func, Fout &&fout, std::st
 		}
 	}
 	BinaryHead bh;  bh.dim = D; bh.szT = (V+1)*4; bh.head = head;  bh.type = BinaryHead::mesh;
-	for(int i=0; i<D; i++){ bh.bbox[i] = bb[i]; bh.bmin[i] = bmin[i];  bh.bmax[i] = bmin[i]+bb[i]*steps.back()[i];  }
+	for(int i=0; i<D; i++){ bh.bbox[i] = bb[i]; bh.bmin[i] = bmin[i];  bh.bmax[i] = bmin[i]+bb[i]*steps[max_rank][i];  }
 	bh.dump(fout);  fout.write((const char*)data.data(), data.size()*bh.szT);
 }
 //------------------------------------------------------------------------------
@@ -436,35 +436,15 @@ TiledAdaptiveMesh<T, D, R, cell_based>::split_item(typename TiledAdaptiveMesh<T,
 	for(int i=0; i<(1<<D); i++){ patch->table[off+i] = cr;  tile->usage.set(off+i); }  // для node_based должны быть еще узлы
 }
 //------------------------------------------------------------------------------
-template <typename T, int D, int R, bool cell_based> bool  // проверяет, возвращает и фиксирует в tile->usage запрос на join, требует установленных tile и pself
+template <typename T, int D, int R, bool cell_based> bool  // проверяет, возвращает и фиксирует в tile->usage запрос на join, требует tile и pself
 TiledAdaptiveMesh<T, D, R, cell_based>::Item::fix_join(typename std::map<int, TiledAdaptiveMesh<T, D, R, cell_based>::CreatorInfo>::iterator I){
-	bool ok = true;  std::pair<tile_t*, int>  buf[calc_3pow<D>::x-(1<<D)];  int f0 = I->first, f1 = f0+(1<<D), ibuf = 0; 
-	if(cell_based){ while(++I!=pself->table.end() && I->first<f1) if(I->second.add()){ ok = false; break; } }   // проверяем что join не отменили со стороны
-	else {  // node based сетка
-		// if(I->fisrt&dbits) return false;  // попадаем между узлами - но это должно проверяться выше?
-		for(int f=f0+1; f<f1; f++) if(++I==pself->table.end() || I->first!=f || !I->second.join()){ ok = false; break; }  // куб из 2^D элементов
-		if(ok){
-			Ind<D> tp0 = storage->toff2tpos(tile->toff),  p0 = storage->coords[f0];
-			for(Ind<D> dp: irange<D>(-1, 2)){
-				if(dp>=Ind<D>()) continue;  // куб из 2^D элементов
-				Ind<D> tp = tp0, p = p0+dp;
-				for(int i=0; i<D; i++){  if(p[i]<0){ tp[i]--; p[i] += 1<<R; }  else if(p[i]>=(1<<R)){ tp[i]++; p[i] -= 1<<R; } }
-				uint64_t tf = storage->tpos2toff(tp, tile->rank());  int f = ZCurve32<D>(p, R).off;
-				if(tf==tile->toff){
-					I = pself->table.find(f);  if(I==pself->table.end() || !I->second.join()){ ok = false; break; }
-					buf[ibuf].first = tile;  buf[ibuf++].second = f;
-				} else {
-					auto J = patches.find(tf);  if(J==patches.end()){ ok = false; break; }
-					I = J->second.table.find(f);  if(I==J->second.table.end() || I->second.join()){ ok = false; break; }
-					buf[ibuf].first = J->second.tile;  buf[ibuf++].second = f;
-				}
-			}
-		}
-	}
-	if(ok){  // проверка прошла, устанавливаем usage
-		for(int f=f0; f<f1; f++) tile->usage.set(f, false); 
-		for(int i=0; i<ibuf; i++) buf[i].first->usage.set(buf[i].second, false);
-	} 
+	bool ok = true;
+	if(cell_based){
+		int f0 = I->first, f1 = f0+(1<<D);  auto J = I;
+		while(++J!=pself->table.end() && J->first<f1) if(J->second.add()){ ok = false; break; }   // проверяем что join не отменили со стороны
+		if(ok) for(int f=f0; f<f1; f++) tile->usage.set(f, false); 
+	} else tile->usage.set(I->first, false);  // node based сетка, просто удаляем узел
+	if(ok){  ok = (I->first&dbits)==0;  pself->table.erase(I); }
 	return ok;
 }
 //------------------------------------------------------------------------------
@@ -502,9 +482,9 @@ TiledAdaptiveMesh<T, D, R, cell_based>::rebuild(Func func, typename TiledAdaptiv
 		item.tile = I.second.tile;  item.pself = &I.second; 
 		for(auto J=I.second.table.begin(); J!=I.second.table.end();){
 			if(!J->second.join()){ I.second.tile->usage.set(J->first, J->second.add()); ++J; }
-			else {
-				if((cell_based || (J->first&dbits)==0) && item.fix_join(J))  join_table.emplace_back(I.first, J->first, J->second);  
-				I.second.table.erase(J++);  // чистим таблицу изменений от элементов отмеченных для удаления
+			else{
+				int f = J->first; CreatorInfo cr = J->second;
+				if(item.fix_join(J++)) join_table.emplace_back(I.first, f, cr);  // join
 			}
 		}
 	}  // теперь все usage в тайлах обновлены за счет split
