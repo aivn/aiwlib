@@ -183,7 +183,6 @@ namespace aiw{
 			patch_t& patch_self();                
 			patch_t& patch_other(uint64_t toff, tile_t *t=nullptr);
 			
-			bool fix_join(typename std::map<int, CreatorInfo>::iterator I);  ///< проверяет, возвращает и фиксирует в tile->usage запрос на join, требует установленных tile и pself
 			int join_cell_counter = 0;  ///< счетчик фиксирующий запросы от ячеек  на слияние
 			int join_cell_chunk = 0;    ///< чанк f>>D, при его смене обнуляется join_cell_counter
 			//------------------------------------------------------------------

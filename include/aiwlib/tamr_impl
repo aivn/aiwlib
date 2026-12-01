@@ -436,18 +436,6 @@ TiledAdaptiveMesh<T, D, R, cell_based>::split_item(typename TiledAdaptiveMesh<T,
 	for(int i=0; i<(1<<D); i++){ patch->table[off+i] = cr;  tile->usage.set(off+i); }  // для node_based должны быть еще узлы
 }
 //------------------------------------------------------------------------------
-template <typename T, int D, int R, bool cell_based> bool  // проверяет, возвращает и фиксирует в tile->usage запрос на join, требует tile и pself
-TiledAdaptiveMesh<T, D, R, cell_based>::Item::fix_join(typename std::map<int, TiledAdaptiveMesh<T, D, R, cell_based>::CreatorInfo>::iterator I){
-	bool ok = true;
-	if(cell_based){
-		int f0 = I->first, f1 = f0+(1<<D);  auto J = I;
-		while(++J!=pself->table.end() && J->first<f1) if(J->second.add()){ ok = false; break; }   // проверяем что join не отменили со стороны
-		if(ok) for(int f=f0; f<f1; f++) tile->usage.set(f, false); 
-	} else tile->usage.set(I->first, false);  // node based сетка, просто удаляем узел
-	if(ok){  ok = (I->first&dbits)==0;  pself->table.erase(I); }
-	return ok;
-}
-//------------------------------------------------------------------------------
 template <typename T, int D, int R, bool cell_based> void  // создает 3х слойный usage включающий usage от родителя и полные чанки от детей
 TiledAdaptiveMesh<T, D, R, cell_based>::mk3layer_usage(uint64_t toff, BitMask<1<<R*D> &usage) const {
 	const tile_t *parent = nullptr; uint64_t children = ~uint64_t(0);  auto I = forest.find(toff);
@@ -479,12 +467,18 @@ TiledAdaptiveMesh<T, D, R, cell_based>::rebuild(Func func, typename TiledAdaptiv
 	for(auto &I: item.patches) if(!I.second.tile) I.second.tile = &add_tile(toff2tpos(I.first), I.first&31);  // создаем новые тайлы по необходимости
 	std::vector<std::tuple<uint64_t, int, CreatorInfo> > join_table;  
 	for(auto &I: item.patches){  //<<< сейчас тут самое узкое место перестроения, кроме гало?
-		item.tile = I.second.tile;  item.pself = &I.second; 
+		// item.tile = I.second.tile;  item.pself = &I.second; 
 		for(auto J=I.second.table.begin(); J!=I.second.table.end();){
 			if(!J->second.join()){ I.second.tile->usage.set(J->first, J->second.add()); ++J; }
-			else{
-				int f = J->first; CreatorInfo cr = J->second;
-				if(item.fix_join(J++)) join_table.emplace_back(I.first, f, cr);  // join
+			else{  // join
+				bool ok = (J->first&dbits)==0;
+				if(cell_based){
+					int f0 = J->first, f1 = f0+(1<<D);  auto K = J; 
+					while(++K!=I.second.table.end() && K->first<f1) if(K->second.add()){ ok = false; break; }   // проверяем что join не отменили со стороны
+					if(ok) for(int f=f0; f<f1; f++) I.second.tile->usage.set(f, false); 
+				} else if(!cell_based) I.second.tile->usage.set(J->first, false);  // node based сетка, просто удаляем узел
+				if(ok) join_table.emplace_back(I.first, J->first, J->second);
+				I.second.table.erase(J++); 
 			}
 		}
 	}  // теперь все usage в тайлах обновлены за счет split
