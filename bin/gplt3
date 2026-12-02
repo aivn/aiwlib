@@ -373,7 +373,7 @@ class BinaryOp(BaseOp):
             if self.__class__ is MulOp:
                 right = self._bk(self.b, True)
                 if right[0]=='-': return self.patt[self.fID]%(self._bk(self.a), '\\cdot'+right)            
-            if self.__class__ is FloordivOp: return '\\frac{\\displaystyle%s}{\\displaystyle%s}'%(self.a, self.b)  #???
+            if self.__class__ is FloordivOp: return '\\frac{\\displaystyle %s}{\\displaystyle %s}'%(self.a, self.b)  #???
         return self.patt[self.fID]%(self._bk(self.a), self._bk(self.b, True))
     def replace(self, **kw_args):
         if hasattr(self, 'name') and self.name in kw_args: return kw_args[self.name]
@@ -431,6 +431,8 @@ sqrt tan:tg tanh:th (1./tan(%s)):ctg (1./tanh(%s)):cth'''.split():
         spaceOp[k] = type(n, (UnaryOp,), {'is_func':True, 'priority':0, 'lock_bk':(0, 0),  # lock_bk?
                                           'patt':[n if '%s' in n else n+'(%s)', k+'(%s)', ('\\'+t if t in texfuncs else '{\\rm %s}'%t)+'{%s}']})
 spaceOp['sqrt'].tex_lbk, spaceOp['sqrt'].is_func = 1, False
+spaceOp['floor'].patt[2], spaceOp['ceil'].patt[2] = '\\left\\lfloor %s\\right\\rfloor', '\\left\\lceil %s\\right\\rceil'
+spaceOp['floor'].lock_bk = spaceOp['ceil'].lock_bk = (1, 1)
 #spaceOp['min'], spaceOp['max'] = [type(n[:3], (BinaryFunc,), {'priority':0, 'lock_bk':(1, 1),
 #                                                              'patt':['({a}%s{b}?{a}:{b})'%n[3], n[:3]+'({a}, {b})', '\\'+n[:3]+r'\left({a}, {b}\right)']})
 #                                  for n in ('min<' , 'max>')]
