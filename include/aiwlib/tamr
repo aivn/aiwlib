@@ -19,6 +19,7 @@
 #include <fstream>
 #include <deque>
 #include <algorithm>
+#include <span>
 
 #include "aiwlib/bitmask"
 #include "aiwlib/vec"
@@ -65,7 +66,7 @@ namespace aiw{
 			T data[1<<R*D];	                 ///< хранилище данных в тайле
 			tile_t *parent = nullptr;        ///< вышележащий (по дереву) тайл, можно с разрывом ранга
 			uint64_t children = 0;           ///< битовая маска показывающая наличие детей, внуков и т.д.
-			uint64_t toff;                   ///< ключ тайла в таблице forest, 5 --- ранг,
+			uint64_t toff;                   ///< ключ тайла в таблице forest, 5 последних бит --- ранг,
 			uint64_t groups = ~uint64_t(0);  ///< принадлежность узлов тайла к группам задаваемым пользователем
 			BitMask<1<<R*D> usage;           ///< битовая маска показывающая использывание узлов
 			int tID = -1, rtID = -1;         ///< позиции тайла в таблицах указателей tiles и rtiles[rank()]
@@ -73,11 +74,14 @@ namespace aiw{
 			uint32_t bmask = 0;              ///< маска описывающая положение тайла относительно границ сетки, по 2 бита на ось
 			
 			int rank() const { return toff&31; }
+			bool check_children(int off) const { return children&(uint64_t(1)<<(off>>(D*(R-1)))); }  ///< проверяет ВОЗМОЖНОСТЬ наличия детей
 		};
 		//----------------------------------------------------------------------
 	public:  // user interface
-		Vecf<D> bmin;                 ///< позиция левого нижнего угла сетки
-		int threads = 0;              ///< число тредов OpenMP в for_each (1 - посл. версия, 0 - автоматически)
+		Vecf<D> bmin;              ///< позиция левого нижнего угла сетки
+		int threads = 0;           ///< число тредов OpenMP в for_each (0 - автоматически, 1 - последовательный обход)
+		int chunks_buf_sz = 1024;  ///< размер буфера чанков для каждого Item (необходим для доступа к мелким соседним ЯЧЕЙКАМ, при нехватке abort)
+		// оценка сверху chunks_buf_sz=2^{D*deltaSmax}
 		//------------------  инициализация  -----------------------------------
 		TiledAdaptiveMesh() = default;
 		
@@ -136,8 +140,8 @@ namespace aiw{
 		template <typename Func> void for_ghosts(Func func, uint32_t rmask=~0, uint64_t groups=~uint64_t(0));
 
 		/**
-		 * @brief Аналогично for_each применяет пользовательскую void func(T& cell, Item &item) к узлам  попадающим в область тайла
-		 с нулевым уровнем разбиения (дерево в лесу) находящимся в позиции tpos0. Обход идет последовательно согласно Z-кривой и проводится в две стадии:
+		 * @brief Аналогично for_each применяет пользовательскую void func(T& cell, Item &item) к узлам  попадающим в область тайла с нулевым уровнем
+		 * разбиения (дерево в лесу) находящимся в позиции tpos0. Обход идет последовательно согласно Z-кривой и проводится в две стадии:
 		 * 1) перестроение сетки --- обходятся узлы имеющие ранг из битовой маски rmask, битовая маска groups позволяет отсекать тайлы не имеющие
 		 *    ни одного узла с такими группами, проверка и задание groups (через Item) лежит на пользователе, Item позволяет перестраивать сетку;
 		 * 2) фиксация изменений --- обходятся все новые узлы созданные после перестроения сетки;  затем удаляются пустые тайлы
@@ -156,6 +160,15 @@ namespace aiw{
 			bool ghost() const { return mode==3; }
 			// mode==1 никода не доходит до пользователя, элемент умирает молча
 			CreatorInfo(int r=0, int msg=0, int md=1): rank(r), message(msg), mode(md) {}
+		};
+		//----------------------------------------------------------------------
+		struct Chunk{   ///< доступ к подъячейкам на которые была разбита соседняя ячейка, работает только в cell_based сетках
+			const T *data = nullptr;  ///< данные чанка, лучше не использовать напрямую (пока видны только от лени)
+			const BitMask64 usage;    ///< мска использования элементов чанка, по ней можно итерироваться
+			int delta_rank;           ///< отличие ранга разбиения чанка от текущего ранга
+			// сюда можно по необходимости добавить позицию чанка и тд.
+			
+			const T& operator [](int i) const { return data[i]; }			
 		};
 		//----------------------------------------------------------------------
 		class Item {  ///< интерфейс доступа к одному узлу или ячейке при обходе сетки, каждый поток работает с одним экземляром Item
@@ -186,14 +199,20 @@ namespace aiw{
 			int join_cell_counter = 0;  ///< счетчик фиксирующий запросы от ячеек  на слияние
 			int join_cell_chunk = 0;    ///< чанк f>>D, при его смене обнуляется join_cell_counter
 			//------------------------------------------------------------------
-			uint64_t iconf_count = 0;  ///< число вызовов метода item_configure
-			double iconf_runtime = 0;  ///< суммарное время работы метода item_configure
+			uint64_t iconf_count = 0;     ///< число вызовов метода item_configure
+			double iconf_runtime = 0;     ///< суммарное время работы метода item_configure
 			Item* parent_item = nullptr;  ///< родительский item, нужен для оптимизации оператора ()
 			
 			const stencil_node_t *snodes = nullptr;
 			int stencil_sz = 0, current_stID = -1, current_cID = -1;
+			int drank_ = 0;  ///< изменение ранга последнего элемента шаблона к которому был произведен доступ через operator []
+			
+			Vecf<D> bmin, step_, rstep_;  ///< позиция и шаг для данного тайла
 
-			Vecf<D> bmin, step_, rstep_;            ///< позиция и шаг для данного тайла
+			Chunk* chunks = nullptr;  ///< буфер для чанков возвращаемых при доступе к мелким ячейкам в cell_based сетке
+			int chunks_sz = 0;        ///< ОСТАВШИЙСЯ размер буфера для чанков
+			// int last_chunk_id = 0;    ///< последний активный чанк в буфере
+			
 			void prepare(int f) noexcept;  ///< готовит item к обратоке очередной ячейки
 			uint64_t out_border_mask() const;   ///< выход шаблона за границу сетки, что делать с шаблонами содержащими больше 64х элементов?
 			// int check_nb_by_rank(int cID) const;  ///< проверяет наличие соседей на различных рангах, возвращает маску: 1 - есть на том же ранге, 2 - рангом больше, 4 - меньше
@@ -212,16 +231,23 @@ namespace aiw{
 				snodes = st.data()+stencil_sz*off;
 			}			
 			int size() const { return stencil_sz; }    ///< число узлов в шаблоне
-			int srank;                                 ///< ранг последнего элемента шаблона к которому был произведен доступ через operator []
-			uint64_t smask;                            ///< если srank=rank()+1 то содержит информацию о существующих по чанку элементах
-			BitMask64 gmask;                           ///< если srank=rank()+1 то содержит информацию о ближайших по чанку элементах ???
+			int drank() const { return drank_; }       ///< изменение ранга последнего элемента шаблона к которому был произведен доступ через operator []
+			uint64_t smask;                            ///< если drank()==1 то содержит информацию о существующих по чанку элементах
+			BitMask64 gmask;                           ///< если drank()==1 то содержит информацию о ближайших по чанку элементах ???
 			const T* operator [] (int cID) noexcept {  ///< доступ к элементу шаблона номер cID, если такого узла нет возвращает nullptr
 				current_cID = cID; stencil_node_t sn = snodes[cID]; return cube[sn.tID]->data+sn.off;  
 			}  // штатное поведение, целевой элемент есть, общую реализацию см. BItem[]
+			/**
+			 * @brief доступ к соседним подъячейкам в случае промаха [] (т.е. был возвращен nullptr).
+			 * Вызов [] или повторный вызов subcells() делает результаты предыдущего вызова subcells() невалидными.
+			 */
+			// std::span<Chunk> subcells();  
+			
 			Vecf<D> step() const { return step_; }    ///< шаг сетки на данном ранге разбиения
 			Vecf<D> rstep() const { return rstep_; }  ///< обратный шаг сетки на данном ранге разбиения
 			Vecf<D> delta_r0(int cID) const { return storage->stencils[current_stID].stencil[cID]&step_; }  ///< смещение к соседу по текущему шаблону
-			Vecf<D> delta_r(int subcell=0) const;  ///< смещение к соседу, к которому было последнее обращение через [], subcell задает элемент в чанке если srank=rank()+1
+			Vecf<D> delta_r(int subcell=0) const;  ///< смещение к соседу, к которому было последнее обращение через [], subcell задает элемент в чанке если drank()==1
+			float weight(int delta_rank) const { return storage->weights[storage->rank_lim+delta_rank]; }  ///< отношение объемов ячеек
 			const T* get_parent() const noexcept;  ///< возвращает узел/ячейку с рангом на единицу меньше (если есть, иначе nullptr)
 			const T* get_child()        noexcept;  ///< возвращает узел/ячейку с рангом на единицу больше (если есть, иначе nullptr), устанавливает smask
 			// тут бы надо получать доступ к массиву нижележащих ячеек? Как то помечать какие ячейки активны, или считаем что слишком большого счкачка по рангу быть не может?
@@ -237,7 +263,7 @@ namespace aiw{
 			bool split(bool rm_parent=true, int message=0);  ///< разбивает ячейку на 2^D ячеек или узел на 3^D узлов, опционально можно отключать удаление родителя
 			bool join(int message=0);  ///< для cell_based объединяет 2^D ячеек, для node_based уничтожает узел и по возможности создает узел с S-1 объединяемые элементы должны иметь одинаковый rank>0, метод должен вызываться для каждого элемента
 			uint64_t bmask(bool out_border) const { return out_border?out_border_mask():0; }  ///<  расположение соседей  за границей ???
-			const T* chunk(){ int f = off&~dbits; smask = tile->usage.get_chunk(D, f); return tile->data+f; }  ///< возвращает указатель на группу элементов, устанавливает smask
+			// const T* chunk(){ int f = off&~dbits; smask = tile->usage.get_chunk(D, f); return tile->data+f; }  ///< возвращает указатель на группу элементов, устанавливает smask  --- заменить на Chunk ???
 			const T* get_neig_by_chunk(int axis) const { int f = off^(1<<axis);  return tile->usage[f]? tile->data+f: nullptr; }  ///< сосед по chunk-у вдоль axis
 			// bool check(uint64_t tf, int f) const { return tile->toff==tf && off==f; }
 			template <typename Func> auto operator ()(Func func) const;  ///< вызывает func(const T& cell, auto &item) для последнего элемента в который попали через []
@@ -264,8 +290,10 @@ namespace aiw{
 			using Item::current_cID;
 			using Item::stile;
 			using Item::soff;
+			using Item::drank_;
 		public:
-			using Item::srank;
+			using Item::rank;
+			using Item::drank;
 			const T* operator [] (int cID) noexcept;  ///< доступ к элементу шаблона номер cID, если такого узла нет возвращает nullptr
 			uint64_t bmask(bool out_border) const;    ///< возвращает маску с информацией о расположении соседей по шаблону за границей сетки или границей разбиения
 		};
@@ -277,9 +305,10 @@ namespace aiw{
 		uint64_t zmask;  ///< (1<<zbound)-1, в ключе 59 bit offset,  5 bit rank, offset максимально прижат влево
 		static const uint32_t dbits = (1<<D)-1;
 		uint32_t bmask[calc_3pow<D>::x];  ///< куб 3x3... для  Item::out_border_mask() позволяющий определять выход tID за границу сетки, 2 бита на ось кодируют tID в кубе
-		std::vector<Vecf<D> > steps, rsteps;   ///< шаги сетки (обычные и обратные) для всех рангов разбиения
-		Ind<D> cube3Xtpos[calc_3pow<D>::x];  ///< для config_item и главное для вычисления кубов при процерке скачков ранга разбиения в rebuild
-		
+		std::vector<Vecf<D> > steps, rsteps;  ///< шаги сетки (обычные и обратные) для всех рангов разбиения
+		Ind<D> cube3Xtpos[calc_3pow<D>::x];   ///< для config_item и главное для вычисления кубов при проверке скачков ранга разбиения в rebuild
+		std::vector<float> weights;           ///< веса для расчета средних по подъячейкам, длина 2*rank_lim+1
+		std::vector<Chunk> chunks_buf;        ///< буфер для чанков
 		//-------  функции для работы с ключами и позициями тайлов  -----------
 		uint64_t tpos2toff(Ind<D> tpos, int rank) const;  ///< пересчитывает позицию и ранг тайла в ключ forest, в т.ч. реализует ПГУ
 		Ind<D> toff2tpos(uint64_t toff) const { int r = toff&31; return (toff>>zbound)%tbox*(1<<r) + *ZCurve64<D>((toff&zmask)>>(zbound-D*r), r); }  ///< вычисляет позицию тайла
@@ -302,6 +331,11 @@ namespace aiw{
 		bool inc_rank(uint64_t &toff, int &off) const {  ///< увеличивает (по возможности) ранг тайла и согласованно изменяет off и toff
 			if((toff&31)>=rank_lim) return false;
 			toff++;  toff |= uint64_t(off>>(R-1)*D)<<(zbound-(toff&31)*D);  off = (off<<D)&((1<<(R*D))-1);
+			return true;
+		}
+		bool multi_up_off(uint64_t toff, int &off, int delta_rank){  ///< пересчитывает off уменьшая (по возможности) ранг тайла 
+			if(delta_rank==1 && (toff&31) && (cell_based || !(off&dbits))){ off = up_off(toff, off); return true; }  // оптимизация
+			while(delta_rank-- >0) if(!dec_rank(toff, off)) return false;
 			return true;
 		}
 		//-----------------  основная структура данных  ------------------------  
@@ -345,8 +379,8 @@ namespace aiw{
 		};
 
 		// эту функцию можно соптимизировать если известен итератор на тайл?
-		bool check_children(uint64_t toff, int off, const tile_t* tile=nullptr) const;  ///< проверяет наличие потомка на один уровень вниз, tile позволяет иcключить forest.find
-		bool check_parent(uint64_t &toff, int &off, tile_t** tile);  ///< проверяет наличие родителя на один уровень вверх, в случае успеха настраивает аргументы на родителя		
+		bool check_children(uint64_t toff, int off, const tile_t* tile=nullptr) const;  ///< проверяет наличие потомка на один уровень вниз, tile позволяет иcключить forest.find, сейчас используется в гало, кажется лишним?
+		bool check_parent(uint64_t &toff, int &off, tile_t** tile);  ///< проверяет наличие родителя на один уровень вверх, в случае успеха настраивает аргументы на родителя, сейчас вообще не используется, кажется лишним?		
 		
 		struct grad_patch_t{ typename Item::patch_t *ipp; BitMask<1<<R*D> table, join; };
 		void split_item(BItem& item, uint64_t toff, int off, tile_t *tile, std::unordered_map<uint64_t, grad_patch_t> &table);

@@ -35,6 +35,9 @@ void TiledAdaptiveMesh<T, D, R, cell_based>::init(const Ind<D> &tbox_, const Vec
 	steps.resize(rank_lim+1);  rsteps.resize(rank_lim+1);  steps[0] = step; rsteps[0] = 1./step;
 	for(int i=1; i<=rank_lim; i++){ steps[i] = steps[i-1]/2;  rsteps[i] = rsteps[i-1]*2; } 
 	int i = 0; for(const Ind<D> &p: irange<D>(-1, 2)) cube3Xtpos[i++] = p;
+
+	weights.resize(2*rank_lim+1);  weights[rank_lim] = 1.;
+	for(int i=1; i<rank_lim; i++){ weights[rank_lim+i] = weights[rank_lim+i-1]/(1<<D);  weights[rank_lim-i] = weights[rank_lim-i+1]*(1<<D); }
 }
 //------------------------------------------------------------------------------
 template <typename T, int D, int R, bool cell_based> typename TiledAdaptiveMesh<T, D, R, cell_based>::tile_t&
@@ -235,11 +238,10 @@ TiledAdaptiveMesh<T, D, R, cell_based>::Item::out_border_mask() const {  // вы
 }
 //------------------------------------------------------------------------------
 template <typename T, int D, int R, bool cell_based> Vecf<D>                // смещение к соседу, к которому было последнее обращение через [],
-TiledAdaptiveMesh<T, D, R, cell_based>::Item::delta_r(int subcell) const {  // subcell задает элемент в чанке если srank=rank()+1
+TiledAdaptiveMesh<T, D, R, cell_based>::Item::delta_r(int subcell) const {  // subcell задает элемент в чанке если drank()==1
 	const Ind<D> &dp = storage->stencils[current_stID].stencil[current_cID];
-	if(srank==rank()) return dp&step_;
-	if(srank<rank()) return ((storage->coords[off]+dp+ind(1<<R))/2*2-ind(1<<R)-storage->coords[off]+vecf(.5f))&step_;
-	// if(srank<rank()) return (((storage->coords[off]+dp)*.5f).floor()*2-storage->coords[off]+vecf(.5f))&storage->steps[rank()];
+	if(drank_==0) return dp&step_;
+	if(drank_<0) return ((storage->coords[off]+dp+ind(1<<R))/2*2-ind(1<<R)-storage->coords[off]+vecf(.5f))&step_;
 	return (dp*2+storage->coords[subcell]-vecf(.5f))&storage->steps[rank()+1];  // протестировано
 }
 //------------------------------------------------------------------------------
@@ -255,24 +257,69 @@ template <typename T, int D, int R, bool cell_based> const T*
 TiledAdaptiveMesh<T, D, R, cell_based>::BItem::operator [] (int cID) noexcept {  // доступ к элементу шаблона номер cID, если такого узла нет возвращает nullptr
 	// if(!snodes) WMSG(this->rank(), this->coord());
 	stencil_node_t sn = snodes[cID];  const tile_t* t = cube[sn.tID];  current_cID = cID;
-	if(t && t->usage[sn.off]){ stile = t; soff = sn.off;  srank = t->rank();  return t->data+sn.off; }  // штатное поведение, целевой элемент есть
-	if(cell_based || (sn.off&dbits)==0){  // смотрим только на один ранг вверх --- для cell_based всегда, для node_based только если попадаем в узел крупной сетки
-		if(t && t->parent){  // есть соседний тайл и тайл над ним, в случае разрыва все сломается?
-			int f = storage->up_off(t->toff, sn.off);
-			if(t->parent->usage[f]){ stile = t->parent; soff = f;  srank = t->rank()-1; return t->parent->data+f; }
+	if(t && t->usage[sn.off]){ stile = t; soff = sn.off;  drank_ = 0;  return t->data+sn.off; }  // штатное поведение, целевой элемент есть
+	if(cell_based || (sn.off&dbits)==0){  // сначала идем вверх (быстрее) --- для cell_based всегда, для node_based только если попадаем в узел крупной сетки
+		const tile_t* t_up;  int f = sn.off, old_rank = tile->rank();
+		if(t) t_up = t->parent;
+		else {  // соседнего тайла нет, но все же может быть тайл сверху
+			// дорогая операция, создать в item битовую маску с указанием есть ли кто то сверху?
+			auto I = storage->forest.find(storage->up_toff(toff_cube[sn.tID]));  if(I!=storage->forest.end()) t_up = &I->second; 
 		}
-		if(!t){  // соседнего тайла нет, но все же может быть тайл сверху
-			auto I = storage->forest.find(storage->up_toff(toff_cube[sn.tID]));  // вот это дорогая операция, создать в item битовую маску с указанием есть ли кто то сверху?
+		while(t_up && storage->multi_up_off(t_up->toff, f, old_rank-t_up->rank())){  // есть верхний тайл, в случае нарушения цепочки parent-ов все сломается?
+			if(t_up->usage[f]){ stile = t_up; soff = f;  drank_ = t_up->rank()-rank(); return t_up->data+f; }
+			if(!cell_based && (f&dbits)) break;  // попадаем между узлами, дальше вверх можно не смотреть
+			old_rank = t_up->rank();  t_up = t_up->parent;
+		}
+	}
+	// идем вниз
+	int f = sn.off;  uint64_t tf = toff_cube[sn.tID];
+	if(!cell_based){  // node_based сетка, тут все просто --- узел либо есть, либо нет
+		if(!t || t->check_children(f)) while(storage->inc_rank(tf, f)){  // спускаемся пока есть возможность
+				// может быть дорого за счет поиска? поставить опцию-ограничитель?
+				auto I = storage->forest.find(tf);  // заменить find на какие то операции вроде lower_bound?	
+				if(I!=storage->forest.end()){
+					t = &I->second; if(t->usage[f]) return t->data+f;
+					if(!t->check_children(f)) break;
+				}
+			}
+	}  /* else { cell_based сетка, тут все сложно --- нужно вернуть все под-ячейки на которые разбита соседняя ячейка, поэтому не возвращаем ничего.	   
+		if((!t || t->check_children(f)) && storage->inc_rank(tf, f)){  // опускаемся только на один уровень
+			auto I = storage->forest.find(tf);  // заменить find на какие то операции вроде lower_bound?
 			if(I!=storage->forest.end()){
-				int f = storage->up_off(toff_cube[sn.tID], sn.off);
-				if(I->second.usage[f]){ stile = &I->second; soff = f;  srank = tile->rank()-1; return I->second.data+f; }
+				uint64_t sm = I->second.usage.get_chunk(D, f);
+				if(sm){  // если рангом ниже есть хоть кто то, возвращаем чанк???
+					drank_ = 1; 
+					// this->smask = 0;   for(int i=0; i<(1<<D); i++) this->smask |= uint64_t(I->second.usage[f+i])<<i;
+					this->smask = sm; // I->second.usage.get_chunk(D, f);
+					this->gmask.data = this->smask&storage->stencils[this->current_stID].gmask[cID];
+					stile = &I->second; soff = f; 
+					return I->second.data+f;
+				}
 			}
 		}
 	}
-	// смотрим только на один ранг вниз
+	   */
+	drank_ = 0; stile = nullptr; soff = -1; return nullptr;
+}
+//------------------------------------------------------------------------------
+/*
+template <typename T, int D, int R, bool cell_based> std::snap<typename TiledAdaptiveMesh<T, D, R, cell_based>::Chunk>
+TiledAdaptiveMesh<T, D, R, cell_based>::Item::subcells(){
+	if(!cell_based) return std::snap<Chunk>();
+	chunks -= storage->chunks_buf_sz-chunks_sz;  chunks_sz = storage->chunks_buf_sz; 
+	// сделать в [] lower_bound и уже от него плясать полным перебором?
+	// возможность обойти все подъячейки или только граничные подъячейки?
+	// возможность сгенерировать полное множество элементов по шаблону, т.е. итерироваться уже по шаблону?
+	// возможность сразу итерироваться по элементу шаблона (один элемент или множество в случае разбитой ячейки) - насколько это будет эффективно?
+	// применять lambda-функцию ко множеству элементов подъячейки?
+	// От smask отказаться, лишняя сущность? При доступе к чанку возвращать чанк (зачем это вообще нужно)?
+	// item.nb(int cID, bool grain, Func, FuncJoin, FuncSplit);
+	// интерфейс для работы с указателем на поле T и расчет градиентов/средних на лету?
+	
 	int f = sn.off;  uint64_t tf = toff_cube[sn.tID];
-	if(storage->inc_rank(tf, f)){
-		auto I = storage->forest.find(tf);  
+	while(storage->inc_rank(tf, f)){  // спускаемся пока есть возможность, это может быть дорого за счет поиска? поставить ограничитель?
+		auto I = storage->forest.find(tf);  // заменить find на какие то операции вроде lower_bound?
+		
 		// if(I!=storage->forest.end() && I->second.usage[f]){
 		if(I!=storage->forest.end()){
 			uint64_t sm = I->second.usage.get_chunk(D, f);
@@ -286,13 +333,13 @@ TiledAdaptiveMesh<T, D, R, cell_based>::BItem::operator [] (int cID) noexcept { 
 			}
 		}
 	}
-	WMSG(0);
-	srank = -1; stile = nullptr; soff = -1; return nullptr;
-}
+	
+}*/
 //------------------------------------------------------------------------------
 template <typename T, int D, int R, bool cell_based> template <typename Func> auto
 TiledAdaptiveMesh<T, D, R, cell_based>::Item::operator ()(Func func) const {  // вызывает func(const T& cell, auto &item) для последнего элемента в который попали через []
 	BItem item;  item.storage = storage;  item.parent_item = (Item*)this;
+	if(cell_based){ item.chunks = this->chunks;  item.chunks_sz = this->chunks_sz; }
 	if(stile){ storage->config_item(item, (tile_t*)stile);  item.off = soff; }
 	else{ stencil_node_t sn = snodes[current_cID]; storage->config_item(item, cube[sn.tID]);  item.off = sn.off; }
 	if(!item.tile || !item.tile->usage[item.off]){
@@ -617,7 +664,7 @@ TiledAdaptiveMesh<T, D, R, cell_based>::config_item(typename TiledAdaptiveMesh<T
 	double t_start = omp_get_wtime();
 	item.step_ = steps[tile->rank()];  item.rstep_ = rsteps[tile->rank()];
 	item.bmin = bmin+(toff2tpos(tile->toff)*(1<<R)&item.step_);  if(cell_based) item.bmin += item.step_*.5f;
-	item.cube[calc_3pow<D>::x/2] = item.tile = tile;  item.toff_cube[calc_3pow<D>::x/2] = tile->toff;   item.srank = tile->rank(); // для Item[]
+	item.cube[calc_3pow<D>::x/2] = item.tile = tile;  item.toff_cube[calc_3pow<D>::x/2] = tile->toff;   item.drank_ = 0; // для Item[]
 	item.tpos = toff2tpos(tile->toff);  int rank = tile->rank();  bool easy = tile->usage.all();  item.join_cell_chunk = -1;
 	for(int cid=0; cid<calc_3pow<D>::x; cid++){  // это можно оптимизировать?
 		if(cid==calc_3pow<D>::x/2) continue;
@@ -636,13 +683,18 @@ template <typename T, int D, int R, bool cell_based> void TiledAdaptiveMesh<T, D
 	off = f;  groups = tile->groups;
 	// if(cell_based && (off&((1<<D)-1))==0) join_cell_counter = 0;
 	if(join_cell_chunk!=(off>>D)){ join_cell_counter = 0; join_cell_chunk = off>>D; }
+	// if(cell_based){ chunks -= storage->chunks_buf_sz-chunks_sz;  chunks_sz = storage->chunks_buf_sz; } ??? это все равно будет сделано в subcells ???
 }
 //------------------------------------------------------------------------------
 template <typename T, int D, int R, bool cell_based> template <typename Func> void
 TiledAdaptiveMesh<T, D, R, cell_based>::for_each(Func func, uint32_t rmask, uint64_t groups){
 	double t_start = omp_get_wtime();  profile.count = Vec<1, uint64_t>();  profile.runtime = Vec<1>();
-	int Nth = threads, Nth_old = omp_get_max_threads();  if(threads<=0) Nth = Nth_old; else omp_set_num_threads(threads); 
-	std::vector<BItem> items(Nth); for(BItem &item: items) item.storage = this;
+	int Nth = threads, Nth_old = omp_get_max_threads();  if(threads<=0) Nth = Nth_old; else omp_set_num_threads(threads);
+	std::vector<BItem> items(Nth);  for(BItem &item: items) item.storage = this;
+	if(cell_based){
+		if(chunks_buf.size()<chunks_buf_sz*Nth) chunks_buf.resize(chunks_buf_sz*Nth);
+		for(int i=0; i<Nth; i++){ items[i].chunks = &chunks_buf[i*chunks_buf_sz];  items[i].chunks_sz = chunks_buf_sz; }
+	}
 	std::vector<tile_t*>  ttable, *pttable = &tiles;
 	if(rmask!=~0){
 		ttable.reserve(tiles.size()); pttable = &ttable;
