@@ -220,7 +220,9 @@ namespace aiw{
 		Mesh(){}
 		Mesh(aiw::Ind<D> bbox_, int align=0){ init(bbox_, align); }
 		Mesh(aiw::Ind<D> bbox_, T f, int align=0){ init(bbox_, align); fill(f); }
-		Mesh(aiw::Ind<D> bbox_, aiw::Vec<D> bmin_, aiw::Vec<D> bmax_, int logscale_=0, int align=0){
+		//Mesh(aiw::Ind<D> bbox_, aiw::Vec<D, A> bmin_, aiw::Vec<D, A> bmax_, int logscale_=0, int align=0){ init(bbox_, bmin_, bmax_, logscale_, align); }
+		//Mesh(aiw::Ind<D> bbox_, T f, aiw::Vec<D, A> bmin_, aiw::Vec<D, A> bmax_, int logscale_=0, int align=0){ init(bbox_, bmin_, bmax_, logscale_, align); fill(f); }		
+        Mesh(aiw::Ind<D> bbox_, aiw::Vec<D> bmin_, aiw::Vec<D> bmax_, int logscale_=0, int align=0){
 			init(bbox_, bmin_, bmax_, logscale_, align);
 		}
 		Mesh(aiw::Ind<D> bbox_, T f, aiw::Vec<D> bmin_, aiw::Vec<D> bmax_, int logscale_=0, int align=0){
@@ -231,7 +233,7 @@ namespace aiw{
 		}
 		Mesh(aiw::Ind<D> bbox_, T f, aiw::Vecf<D> bmin_, aiw::Vecf<D> bmax_, int logscale_=0, int align=0){
 			init(bbox_, bmin_, bmax_, logscale_, align); fill(f);
-		}		
+		}	
 		//----------------------------------------------------------------------
 #ifndef SWIG		
 		struct iterator{
