@@ -11,6 +11,14 @@
 #include "../../include/aiwlib/qplt/balls"
 using namespace aiw;
 
+# if defined(min)
+# undef min
+# endif
+
+# if defined(max)
+# undef max
+# endif
+
 //------------------------------------------------------------------------------
 //   load data
 //------------------------------------------------------------------------------
@@ -67,18 +75,18 @@ template <int AID> void aiw::QpltBallsPlotter::init_impl(int autoscale){
 		constexpr int dout = QpltAccessor::DOUT<AID>();
 		QpltBalls* cnt = (QpltBalls*)container; Vecf<3> rmin = cnt->bmin(0,1,2), rmax = cnt->bmax(0,1,2); // ???
 		if(autoscale==1) for(int i=0; i<3; i++){  // расчет пределов по выделенному кубу
-				rmin[i] = cnt->pos2coord(spos[axisID[i]], axisID[i])-.5*cnt->step[axisID[i]]; // smax[axisID[i]] += bbox[i]-1;
-				rmax[i] = cnt->pos2coord(bbox[axisID[i]], axisID[i])-.5*cnt->step[axisID[i]]; // smax[axisID[i]] += bbox[i]-1;
+				int a = axisID[i];  // r below is in data axes: region [spos[a], spos[a]+bbox[i]) of data axis a (bbox is in screen axes)
+				rmin[a] = cnt->pos2coord(spos[a], a)-.5*cnt->step[a];
+				rmax[a] = cnt->pos2coord(spos[a]+bbox[i], a)-.5*cnt->step[a];
 			}		
 		const char* ptr0 = cnt->mem_ptr, *nb[6] = {nullptr}; float f_min = HUGE_VALF,  f_max = -HUGE_VALF; size_t count = cnt->count;
 #ifndef AIW_WIN32
 #pragma omp parallel for reduction(min:f_min) reduction(max:f_max)  // MSVC does not support OpenMP 3
 #else //AIW_WIN32
 		std::vector<float> f_mina(omp_get_max_threads(), HUGE_VALF), f_maxa(omp_get_max_threads(), -HUGE_VALF);
-		int act_numthreads = -1; // to be determined in the following
 #pragma omp parallel for //shared(f_mina, f_maxa)
 #endif //AIW_WIN32
-		for(size_t bID=0; bID<count; bID++){
+		for(ptrdiff_t bID=0; bID<(ptrdiff_t)count; bID++){
 			const char *ptr = ptr0+bID*cnt->szT;
 			const Vecf<3> r = ptr2vec<3>((const float*)ptr);
 			float R = *(const float*)(ptr+12);
@@ -88,18 +96,14 @@ template <int AID> void aiw::QpltBallsPlotter::init_impl(int autoscale){
 #ifndef AIW_WIN32
 				f_min = std::min(f_min, fres);  f_max = std::max(f_max, fres);
 #else //AIW_WIN32
-				if (act_numthreads < 0){
-# pragma omp critical
-					act_numthreads = omp_get_num_threads();
-				}
 				int me = omp_get_thread_num();
 				f_mina[me] = std::min(f_mina[me], fres);  f_maxa[me] = std::max(f_maxa[me], fres);
 #endif //AIW_WIN32
 			}
 		}  // end of balls loop
 #ifdef AIW_WIN32
-		f_min = *std::min(f_mina.begin(), f_mina.begin()+ act_numthreads);
-		f_max = *std::max(f_maxa.begin(), f_maxa.begin() + act_numthreads);
+		f_min = *std::min_element(f_mina.begin(), f_mina.end());  // unused slots keep +-HUGE_VALF
+		f_max = *std::max_element(f_maxa.begin(), f_maxa.end());
 #endif //AIW_WIN32
 		f_lim[0] = f_min;  f_lim[1] = f_max;  // cnt->flimits[LID] = f_lim;
 #ifdef PROFILE
@@ -132,22 +136,23 @@ template <int AID> void aiw::QpltBallsPlotter::plot_impl(std::string &res) const
 
 	
 	// WMSG(bmin, bmax);
+	const Vecf<3> blo = bmin<<bmax, bhi = bmin>>bmax;  // bmin/bmax are swapped for flipped axes
 #pragma omp parallel for
-	for(size_t bID=0; bID<count; bID++){
+	for(ptrdiff_t bID=0; bID<(ptrdiff_t)count; bID++){
 		const char *ptr = ptr0+bID*cnt->szT;
 		const Vecf<3> r0 = ptr2vec<3>((const float*)ptr); Vecf<3> r;
-		for(int i=0; i<3; i++){ r[i] = r0[axisID[i]]; if(flips&(1<<i)) r[i] = bmax[i]-r[i]; }  // flips???
+		for(int i=0; i<3; i++){ r[i] = r0[axisID[i]]; if(flips&(1<<i)) r[i] = bmin[i]+bmax[i]-r[i]; }  // mirror inside the plotted range
 		float R = *(const float*)(ptr+12);  
 
 		// if(bmin<=r+vecf(R) && r-vecf(R)<=bmax){ 
-		if(bmin<=r && r<=bmax){ 
+		if(blo<=r && r<=bhi){ 
 			Vecf<3> br = (bmin+bmax)/2-r, ff; accessor.conv<AID>(ptr, (const char**)nb, &(ff[0]));
 			float fres = dout==1? ff[0]: ff.abs();	int cf = color(fres);      				
 			auto &zb = zbufs[omp_get_thread_num()];
 
 			Ind<2> ri = -vecf(nX*br, nY*br)*scale[0]/cnt->step[0] + ind(Nx/2, Ny/2);
 			float z = nS*br;  // проекция центра и радиус шара
-			int Ri = R*scale[0]/cnt->step[0]-.5; float _Ri2 = 1.f/(Ri*Ri);
+			int Ri = R*scale[0]/cnt->step[0]-.5; float _Ri2 = Ri? 1.f/(Ri*Ri): 0.f;  // Ri==0: one pixel (1/0 gave NaN z, never drawn)
 			const bool in_mode = true; // bmin<=r-vecf(R) && r+vecf(R)<=bmax;  // могут быть ложные срабатывания на ребрах и вершинах			
 			
 			for(int iy=std::max(0, ri[1]-Ri), iy_max=std::min(ri[1]+Ri+1, Ny); iy<iy_max; iy++){

@@ -12,9 +12,9 @@
 
 namespace aiw { class IOstream{
        protected:
-                long max_sz = -1;
+                long long max_sz = -1;
         public:
-                long max_size() const { return max_sz; }
+                long long max_size() const { return max_sz; }
                 
                 std::string name;
                 virtual ~IOstream(){}
@@ -35,6 +35,10 @@ namespace aiw { class IOstream{
 
 // #include <sys/types.h>
 #include <sys/stat.h>
+#ifdef AIW_WIN32
+#include <locale>
+#include <codecvt>
+#endif //AIW_WIN32
 // #include <unistd.h>
 
 #include "binaryio"
@@ -87,9 +91,12 @@ namespace aiw{
 		inline bool operator !() const { return !*this; }
 		
 		virtual void close() = 0;
-		virtual long tell() const = 0;
-		bool check_tail(long sz) const { return max_sz<0 || sz<=max_sz-tell(); }
-		virtual bool seek(long offset, int whence=SEEK_SET) = 0;
+		virtual long long tell() const = 0;
+		bool check_tail(unsigned long long sz) const {  // sz is unsigned: a corrupted huge size must not wrap to negative and pass
+			if(max_sz<0) return true;
+			long long rest = max_sz-tell(); return rest>=0 && sz<=(unsigned long long)rest;
+		}
+		virtual bool seek(long long offset, int whence=SEEK_SET) = 0;
 		virtual size_t read(void* buf, size_t size) = 0; // add swig typemap for bind to python style?
 		// std::string read(size_t size){ char buf[size]; read(buf, size); return buf; }
 		virtual size_t write(const void* buf, size_t size) = 0;
@@ -98,8 +105,8 @@ namespace aiw{
 		virtual bool eof() const = 0;
 
 		// for iostream compability ;-(
-		long tellg() const { return this->tell(); }
-		bool seekg(long offset, int whence=SEEK_SET){ return this->seek(offset, whence); }
+		long long tellg() const { return this->tell(); }
+		bool seekg(long long offset, int whence=SEEK_SET){ return this->seek(offset, whence); }
 		
 #ifndef SWIG
 		virtual std::shared_ptr<IOstream> copy() const = 0;
@@ -177,29 +184,63 @@ namespace aiw{
 #ifndef SWIG
 		std::shared_ptr<IOstream> copy() const { File *f = new File; *f = *this; std::shared_ptr<IOstream> r(f); return r; }
 		template <typename ... Args> void open(const char *format, const char *mode, Args ... args){
-			std::stringstream path; format2stream(path, format, args...); FILE *f = ::fopen(path.str().c_str(), mode);
-			if(!f) WRAISE("cannot open file", path.str(), mode);
-			name = path.str(); pf.reset(f, ::fclose);
+			std::stringstream path; format2stream(path, format, args...); open_path(path.str(), mode);
+		}
+		void open_path(const std::string &path, const char *mode){  // opens path as is, without '%' format processing
+#ifdef AIW_WIN32
+			// paths come as UTF-8 (e.g. from Python): try the wide API first, fall back to the ANSI code page
+			FILE *f = nullptr;
+			try{ std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> cv; f = ::_wfopen(cv.from_bytes(path).c_str(), cv.from_bytes(mode).c_str()); }
+			catch(const std::range_error&){}  // not valid UTF-8
+			if(!f) f = ::fopen(path.c_str(), mode);
+#else //AIW_WIN32
+			FILE *f = ::fopen(path.c_str(), mode);
+#endif //AIW_WIN32
+			if(!f) WRAISE("cannot open file", path, mode);
+			name = path; pf.reset(f, ::fclose);
 			struct stat st; fstat(::fileno(f), &st);
 #ifdef AIW_WIN32
 			last_mtime = st.st_mtime; 
+      //max_sz = mode[0]=='r'? st.st_size: -1;
+      if (mode[0] == 'r') { ::_fseeki64(f, 0, SEEK_END); max_sz = ::_ftelli64(f); ::_fseeki64(f, 0, SEEK_SET); }
+      else max_sz = -1;
 #else //AIW_WIN32
 			last_mtime = st.st_mtim; 
+      //max_sz = mode[0]=='r'? st.st_size: -1;
+      if (mode[0] == 'r') { ::fseek(f, 0, SEEK_END); max_sz = ::ftell(f); ::fseek(f, 0, SEEK_SET); }
+      else max_sz = -1;
 #endif //AIW_WIN32
-			max_sz = mode[0]=='r'? st.st_size: -1;
-			// if(mode[0]=='r'){ ::fseek(f, 0, SEEK_END); max_sz = ::ftell(f); ::fseek(f, 0, SEEK_SET); } else max_sz = -1;
+
 		}
 		template <typename ... Args> File(const char *format, const char *mode, Args ... args){ open(format, mode, args...); }
 #endif //SWIG
-		File(const char *path, const char *mode){ open(path, mode); }
+		File(const char *path, const char *mode){ open_path(path, mode); }  // a plain file name: no '%' processing
 		
 		void close(){ pf.reset(); } 
-		long tell() const { return ftell(pf.get()); }
-		bool seek(long offset, int whence=SEEK_SET){ return !fseek(pf.get(), offset, whence) && (max_sz<0 || ftell(pf.get())<=max_sz); }
+		long long tell() const { 
+#ifdef AIW_WIN32
+      return _ftelli64(pf.get());
+#else
+      return ftell(pf.get()); 
+# endif
+    }
+		bool seek(long long offset, int whence=0) override { 
+#ifdef AIW_WIN32
+      return !_fseeki64(pf.get(), offset, whence) && (max_sz < 0 || _ftelli64(pf.get()) <= max_sz);
+# else
+      return !fseek(pf.get(), offset, whence) && (max_sz<0 || ftell(pf.get())<=max_sz); 
+# endif
+    }
 		size_t read(void* buf, size_t size){ return ::fread(buf, 1, size, pf.get()); }
 		size_t write(const void* buf, size_t size){ return ::fwrite(buf, 1, size, pf.get()); }
 		void flush(){ fflush(pf.get()); }
-		bool eof() const { return feof(pf.get()) || (max_sz>=0 && ftell(pf.get())>=max_sz) ; }
+		bool eof() const { 
+#ifdef AIW_WIN32
+      return feof(pf.get()) || (max_sz >= 0 && _ftelli64(pf.get()) >= max_sz);
+# else
+      return feof(pf.get()) || (max_sz>=0 && ftell(pf.get())>=max_sz) ; 
+# endif
+    }
 #ifndef AIW_WIN32
 		std::shared_ptr<aiw::BaseAlloc> mmap(size_t size, bool write_mode=false){
 			return std::shared_ptr<BaseAlloc>(new MMapAlloc(pf, size, write_mode?PROT_READ|PROT_WRITE:PROT_READ)); //O_RDONLY|O_WRONLY:O_RDONLY));
@@ -213,10 +254,13 @@ namespace aiw{
 		}
 		int fileno() const { return ::fileno(pf.get()); }
 		bool check_update(){
-			struct stat st; fstat(::fileno(pf.get()), &st);
+			
 #ifdef AIW_WIN32
-			bool res = last_mtime!=st.st_mtime;  last_mtime = st.st_mtime;  
+      struct _stat64 st; _fstati64(::fileno(pf.get()), &st);
+			// st_mtime has 1 s resolution on Windows: also compare the size to catch writes within the same second
+			bool res = last_mtime!=st.st_mtime || (max_sz>=0 && st.st_size!=max_sz);  last_mtime = st.st_mtime;
 #else //AIW_WIN32
+      struct stat st; fstat(::fileno(pf.get()), &st);
 			bool res = last_mtime.tv_sec!=st.st_mtim.tv_sec || last_mtime.tv_nsec!=st.st_mtim.tv_nsec;  last_mtime = st.st_mtim;  
 #endif //AIW_WIN32
 			if(max_sz>=0) max_sz = st.st_size;
@@ -232,19 +276,19 @@ namespace aiw{
 		StdOstream(): f(std::cout){}
 		StdOstream(std::ostream &f_): f(f_){}
 		size_t write(const void* buf, size_t size){ f.write((const char*)buf, size); return size; } // ???
-		// long tellg() const { return f.tellg(); }
+		// long long tellg() const { return f.tellg(); }
 
 		bool dump(){ return true; }
 		template <typename T, typename ... Args> bool dump(const T& x, const Args& ... args){ return stream_dump_wrapper(*this, x) && this->dump(args...); }
 	};
 	struct StdIstream {
 		std::istream &f;
-		long max_size() const { return -1; }
+		long long max_size() const { return -1; }
 		bool check_tail(size_t) const { return true; }
 		StdIstream(): f(std::cin){}
 		StdIstream(std::istream &f_): f(f_){}
 		size_t read(void* buf, size_t size){ return f.read((char*)buf, size).gcount(); }
-		long tellg() const { return f.tellg(); }
+		long long tellg() const { return f.tellg(); }
 		bool load(){ return true; }
 		template <typename T, typename ... Args> bool load(T& x, Args& ... args){ return stream_load_wrapper(*this, x) && this->load(args...); }
 	};
