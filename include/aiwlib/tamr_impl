@@ -278,9 +278,9 @@ TiledAdaptiveMesh<T, D, R, cell_based>::BItem::operator [] (int cID) noexcept { 
 				// может быть дорого за счет поиска? поставить опцию-ограничитель?
 				auto I = storage->forest.find(tf);  // заменить find на какие то операции вроде lower_bound?	
 				if(I!=storage->forest.end()){
-					t = &I->second; if(t->usage[f]) return t->data+f;
+					t = &I->second; if(t->usage[f]){ drank_ = t->rank()-rank(); return t->data+f; }
 					if(!t->check_children(f)) break;
-				}
+				} else t = nullptr;  // через два ранга t->check_children уже не работает
 			}
 	}  /* else { cell_based сетка, тут все сложно --- нужно вернуть все под-ячейки на которые разбита соседняя ячейка, поэтому не возвращаем ничего.	   
 		if((!t || t->check_children(f)) && storage->inc_rank(tf, f)){  // опускаемся только на один уровень
@@ -302,39 +302,28 @@ TiledAdaptiveMesh<T, D, R, cell_based>::BItem::operator [] (int cID) noexcept { 
 	drank_ = 0; stile = nullptr; soff = -1; return nullptr;
 }
 //------------------------------------------------------------------------------
-/*
-template <typename T, int D, int R, bool cell_based> std::snap<typename TiledAdaptiveMesh<T, D, R, cell_based>::Chunk>
+template <typename T, int D, int R, bool cell_based> std::span<typename TiledAdaptiveMesh<T, D, R, cell_based>::Chunk>
 TiledAdaptiveMesh<T, D, R, cell_based>::Item::subcells(){
-	if(!cell_based) return std::snap<Chunk>();
-	chunks -= storage->chunks_buf_sz-chunks_sz;  chunks_sz = storage->chunks_buf_sz; 
-	// сделать в [] lower_bound и уже от него плясать полным перебором?
-	// возможность обойти все подъячейки или только граничные подъячейки?
-	// возможность сгенерировать полное множество элементов по шаблону, т.е. итерироваться уже по шаблону?
-	// возможность сразу итерироваться по элементу шаблона (один элемент или множество в случае разбитой ячейки) - насколько это будет эффективно?
-	// применять lambda-функцию ко множеству элементов подъячейки?
-	// От smask отказаться, лишняя сущность? При доступе к чанку возвращать чанк (зачем это вообще нужно)?
-	// item.nb(int cID, bool grain, Func, FuncJoin, FuncSplit);
-	// интерфейс для работы с указателем на поле T и расчет градиентов/средних на лету?
+	if(!cell_based) return std::span<Chunk>();  // в node_based сетках элементы не разбиваются
 	
-	int f = sn.off;  uint64_t tf = toff_cube[sn.tID];
-	while(storage->inc_rank(tf, f)){  // спускаемся пока есть возможность, это может быть дорого за счет поиска? поставить ограничитель?
+	stencil_node_t sn = snodes[current_cID];  int f = sn.off;  uint64_t tf = toff_cube[sn.tID];  const tile_t* t = cube[sn.tID];	uint64_t m = 0;
+	while((!t || t->check_children(f)) && storage->inc_rank(tf, f)){  // ищем тайл в котором что то есть из подъячеек
 		auto I = storage->forest.find(tf);  // заменить find на какие то операции вроде lower_bound?
-		
-		// if(I!=storage->forest.end() && I->second.usage[f]){
 		if(I!=storage->forest.end()){
-			uint64_t sm = I->second.usage.get_chunk(D, f);
-			if(sm){  // если рангом ниже есть хоть кто то, возвращаем чанк???
-				srank = tile->rank()+1;
-				// this->smask = 0;   for(int i=0; i<(1<<D); i++) this->smask |= uint64_t(I->second.usage[f+i])<<i;
-				this->smask = sm; // I->second.usage.get_chunk(D, f);
-				this->gmask.data = this->smask&storage->stencils[this->current_stID].gmask[cID];
-				stile = &I->second; soff = f; 
-				return I->second.data+f;
-			}
-		}
+			t = &(I->second);  m = t->usage.get_chunk(D, f);
+			if(m) break;
+		} else t = nullptr;  // через два ранга t->check_children уже не работает
 	}
+	chunks -= storage->chunks_buf_sz-chunks_sz;  chunks_sz = storage->chunks_buf_sz;  // очищаем буфер, а то на всех не напасешься?
+	Chunk* pch0 = chunks;  int  ai = 0, bi = 0;  // конец сформированного массива,  конец общего массива
+	do {
+		for(int ci=0, sz=1<<(t->rank()-tile->rank()-1); ci<sz; ci++){  // цикл по чанкам t попадаюсщим в исхожную ячейку?
+			
+		}
+	} while(ai<bi);
 	
-}*/
+	return std::span<Chunk>(pch0, bi);
+}
 //------------------------------------------------------------------------------
 template <typename T, int D, int R, bool cell_based> template <typename Func> auto
 TiledAdaptiveMesh<T, D, R, cell_based>::Item::operator ()(Func func) const {  // вызывает func(const T& cell, auto &item) для последнего элемента в который попали через []
@@ -705,7 +694,7 @@ TiledAdaptiveMesh<T, D, R, cell_based>::for_each(Func func, uint32_t rmask, uint
 #pragma omp parallel for reduction(+:tot_count,tot_tiles) if(Nth>1)
 	for(int tID=0; tID<tiles_sz; tID++){
 		//	WMSG(tID);
-		//	for(auto &I: forest){
+		//	for(auto &I: forest){		
 		tile_t *tile = (*pttable)[tID]; if(!((1<<tile->rank())&rmask) || !(tile->groups&groups)) continue;
 		BItem &item = items[omp_get_thread_num()];  tot_tiles++;
 		bool is_bound = config_item(item, tile);  uint64_t new_groups = 0;
