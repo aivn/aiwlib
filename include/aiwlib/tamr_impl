@@ -259,16 +259,17 @@ TiledAdaptiveMesh<T, D, R, cell_based>::BItem::operator [] (int cID) noexcept { 
 	stencil_node_t sn = snodes[cID];  const tile_t* t = cube[sn.tID];  current_cID = cID;
 	if(t && t->usage[sn.off]){ stile = t; soff = sn.off;  drank_ = 0;  return t->data+sn.off; }  // штатное поведение, целевой элемент есть
 	if(cell_based || (sn.off&dbits)==0){  // сначала идем вверх (быстрее) --- для cell_based всегда, для node_based только если попадаем в узел крупной сетки
-		const tile_t* t_up;  int f = sn.off, old_rank = tile->rank();
+		const tile_t* t_up = nullptr;  int f = sn.off, old_rank = tile->rank();
 		if(t) t_up = t->parent;
 		else {  // соседнего тайла нет, но все же может быть тайл сверху
 			// дорогая операция, создать в item битовую маску с указанием есть ли кто то сверху?
 			auto I = storage->forest.find(storage->up_toff(toff_cube[sn.tID]));  if(I!=storage->forest.end()) t_up = &I->second; 
 		}
-		while(t_up && storage->multi_up_off(t_up->toff, f, old_rank-t_up->rank())){  // есть верхний тайл, в случае нарушения цепочки parent-ов все сломается?
+		uint64_t tf = toff_cube[sn.tID];
+		while(t_up && storage->multi_up_off(tf, f, old_rank-t_up->rank())){  // есть верхний тайл, в случае нарушения цепочки parent-ов все сломается?
 			if(t_up->usage[f]){ stile = t_up; soff = f;  drank_ = t_up->rank()-rank(); return t_up->data+f; }
 			if(!cell_based && (f&dbits)) break;  // попадаем между узлами, дальше вверх можно не смотреть
-			old_rank = t_up->rank();  t_up = t_up->parent;
+			old_rank = t_up->rank(); tf = t_up->toff;  t_up = t_up->parent;
 		}
 	}
 	// идем вниз
