@@ -282,23 +282,7 @@ TiledAdaptiveMesh<T, D, R, cell_based>::BItem::operator [] (int cID) noexcept { 
 					if(!t->check_children(f)) break;
 				} else t = nullptr;  // через два ранга t->check_children уже не работает
 			}
-	}  /* else { cell_based сетка, тут все сложно --- нужно вернуть все под-ячейки на которые разбита соседняя ячейка, поэтому не возвращаем ничего.	   
-		if((!t || t->check_children(f)) && storage->inc_rank(tf, f)){  // опускаемся только на один уровень
-			auto I = storage->forest.find(tf);  // заменить find на какие то операции вроде lower_bound?
-			if(I!=storage->forest.end()){
-				uint64_t sm = I->second.usage.get_chunk(D, f);
-				if(sm){  // если рангом ниже есть хоть кто то, возвращаем чанк???
-					drank_ = 1; 
-					// this->smask = 0;   for(int i=0; i<(1<<D); i++) this->smask |= uint64_t(I->second.usage[f+i])<<i;
-					this->smask = sm; // I->second.usage.get_chunk(D, f);
-					this->gmask.data = this->smask&storage->stencils[this->current_stID].gmask[cID];
-					stile = &I->second; soff = f; 
-					return I->second.data+f;
-				}
-			}
-		}
-	}
-	   */
+	}  // cell_based сетка, тут все сложно --- нужно вернуть все под-ячейки на которые разбита соседняя ячейка ==> не возвращаем ничего! use subcells, Luke!
 	drank_ = 0; stile = nullptr; soff = -1; return nullptr;
 }
 //------------------------------------------------------------------------------
@@ -315,14 +299,34 @@ TiledAdaptiveMesh<T, D, R, cell_based>::Item::subcells(){
 		} else t = nullptr;  // через два ранга t->check_children уже не работает
 	}
 	chunks -= storage->chunks_buf_sz-chunks_sz;  chunks_sz = storage->chunks_buf_sz;  // очищаем буфер, а то на всех не напасешься?
-	Chunk* pch0 = chunks;  int  ai = 0, bi = 0;  // конец сформированного массива,  конец общего массива
-	do {
-		for(int ci=0, sz=1<<(t->rank()-tile->rank()-1); ci<sz; ci++){  // цикл по чанкам t попадаюсщим в исхожную ячейку?
-			
+	int ai = 0;  // 0:ai  --- полностью обработанный участок чанков
+	int bi = 0;  // ai:bi --- чанки сформированы, но у них не проанализированы пустые ячейки, в data лежит тайл а не данные
+	int ci = 0;  // bi:ci --- заготовки чанков на основе пустых ячеек, в data родительский тайл, в off rank и off, в usage.data toff.
+	for(int i=0, sz=1<<(t->rank()-tile->rank()-1); i<sz; i++){
+		uint64_t u = t->usage.get_chunk(D, i<<D);
+		if(u){
+			if(bi>=storage->chunks_buf_sz){ WMSG("chunks overfull ", bi, storage->chunks_buf_sz); abort(); }
+			Chunk &ch = chunks[bi++]; ch.data = (const T*)t; ch.usage.data = u; ch.off.off = i<<D; ch.rank = t->rank()-tile->rank();
 		}
-	} while(ai<bi);
-	
-	return std::span<Chunk>(pch0, bi);
+	}/*
+	ci = bi;
+	while(ai<ci){
+		while(ai<bi){  // просматриваем пустые ячейки в уже готовых чанках
+			Chunk &ch = chunks[ai++];  t = (const tile_t*)(ch.data); int off = ch.off.off>>(ch.off.rank-(t->rank()-rank()))*D;
+			if(ch.usage.data!=storage->full_mask && t->check_children(off)){  // в маске дырка, но если ниже нет детей то и делать там нечего
+				for(int i: ~ch.usage){
+					uint64_t tf = t->toff; int f = off;  if(!storage->inc_rank(tf, f)) break;  // дальше мельчить сетку нельзя? защита от дурака?
+					if(ci>=storage->chunks_buf_sz){ WMSG("chunks overfull ", ci, storage->chunks_buf_sz); abort(); }
+					Chunk &cch = chunks[ci++];  cch.data = (const T*)t; cch.usage.data = tf;  cch.off.rank = ...					
+				}
+			}
+			ch.data = t->data+off; 
+		}
+		while(bi<ci){  // заполняем заготовки чанков
+		}
+	}
+	 */
+	chunks += ci; return std::span<Chunk>(chunks-ci, ci);
 }
 //------------------------------------------------------------------------------
 template <typename T, int D, int R, bool cell_based> template <typename Func> auto
@@ -414,7 +418,8 @@ TiledAdaptiveMesh<T, D, R, cell_based>::Item::add_item(const Ind<D> &dpos, int d
 template <typename T, int D, int R, bool cell_based> bool
 TiledAdaptiveMesh<T, D, R, cell_based>::Item::split(bool rm_parent, int message){
 	if(storage->fix_mode || rank()>=storage->rank_lim) return false;
-	if(rm_parent)  patch_self().table[off];
+	// if(rm_parent)  patch_self().table[off];  // мягкое удаление - элемент может остаться если был кем то отмечен для создания со стороны через join. 
+	if(rm_parent)  patch_self().table[off] = CreatorInfo(rank());  // отмечаем элемент для удаления?
 	int off0 = off; uint64_t toff = tile->toff; storage->inc_rank(toff, off0);  CreatorInfo cr(rank(), message, 0);
 	auto &add_tbl = patch_other(toff).table;  for(int i=0; i<(1<<D); i++) add_tbl[off0+i] = cr;
 	if(!cell_based){  // соседи по кубу 3х3х... с отрицательными смещениями
