@@ -165,9 +165,9 @@ namespace aiw{
 		struct Chunk{   ///< доступ к подъячейкам на которые была разбита соседняя ячейка, работает только в cell_based сетках
 			const T *data = nullptr;  ///< данные чанка, лучше не использовать напрямую (пока видны только от лени)
 			const BitMask64 usage;    ///< маска использования элементов чанка, по ней можно итерироваться
-			ZCurve64<D> off;          ///< позиция чанка внутри разбитой ячейки
+			ZCurve64<D> zcurve;       ///< позиция чанка внутри разбитой ячейки
 
-			int drank() const { return off.rank; }
+			int drank() const { return zcurve.rank; }
 			const T& operator [](int i) const { return data[i]; }			
 		};
 		//----------------------------------------------------------------------
@@ -216,6 +216,7 @@ namespace aiw{
 			uint64_t out_border_mask() const;   ///< выход шаблона за границу сетки, что делать с шаблонами содержащими больше 64х элементов?
 			// int check_nb_by_rank(int cID) const;  ///< проверяет наличие соседей на различных рангах, возвращает маску: 1 - есть на том же ранге, 2 - рангом больше, 4 - меньше
 		public:
+			// void info() const { WMSG(bmin, off, step_, storage->coords[off]); }
 			uint64_t groups;    ///< при входе в лямбда-функцию пользователя содержит объединение групп тайла  и позволяет их изменить
 			CreatorInfo cinfo;  ///< информация о создателе (определена только для второго прохода)
 			
@@ -234,6 +235,7 @@ namespace aiw{
 			uint64_t smask;                            ///< если drank()==1 то содержит информацию о существующих по чанку элементах
 			BitMask64 gmask;                           ///< если drank()==1 то содержит информацию о ближайших по чанку элементах ???
 			const T* operator [] (int cID) noexcept {  ///< доступ к элементу шаблона номер cID, если такого узла нет возвращает nullptr
+				// if(this->current_stID==1 && (this->coord()-vecf(8.5,.5)).abs()<.1) WMSG(this->rank(), cID);
 				current_cID = cID; stencil_node_t sn = snodes[cID]; return cube[sn.tID]->data+sn.off;  
 			}  // штатное поведение, целевой элемент есть, общую реализацию см. BItem[]
 			/**
@@ -261,7 +263,8 @@ namespace aiw{
 			// split выполняется всегда, join м.б. отменен созданием элемента со стороны или контролем ранга разбиения или через гало
 			bool split(bool rm_parent=true, int message=0);  ///< разбивает ячейку на 2^D ячеек или узел на 3^D узлов, опционально можно отключать удаление родителя
 			bool join(int message=0);  ///< для cell_based объединяет 2^D ячеек, для node_based уничтожает узел и по возможности создает узел с S-1 объединяемые элементы должны иметь одинаковый rank>0, метод должен вызываться для каждого элемента
-			uint64_t bmask(bool out_border) const { return out_border?out_border_mask():0; }  ///<  расположение соседей  за границей ???
+			uint64_t bmask(bool out_border) const { return out_border?out_border_mask():0; }  ///<  расположение соседей  за границей (маска по шаблону)
+			uint32_t bmask_out_border(int cID) const { return storage->bmask[snodes[cID].tID]&tile->bmask; }  ///< маска выхода элемента шаблона за границу сетки, по два бита на ось (лево/право) 
 			// const T* chunk(){ int f = off&~dbits; smask = tile->usage.get_chunk(D, f); return tile->data+f; }  ///< возвращает указатель на группу элементов, устанавливает smask  --- заменить на Chunk ???
 			const T* get_neig_by_chunk(int axis) const { int f = off^(1<<axis);  return tile->usage[f]? tile->data+f: nullptr; }  ///< сосед по chunk-у вдоль axis
 			// bool check(uint64_t tf, int f) const { return tile->toff==tf && off==f; }

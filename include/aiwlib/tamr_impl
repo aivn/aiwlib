@@ -290,44 +290,49 @@ TiledAdaptiveMesh<T, D, R, cell_based>::BItem::operator [] (int cID) noexcept { 
 template <typename T, int D, int R, bool cell_based> std::span<typename TiledAdaptiveMesh<T, D, R, cell_based>::Chunk>
 TiledAdaptiveMesh<T, D, R, cell_based>::Item::subcells(){
 	if(!cell_based) return std::span<Chunk>();  // в node_based сетках элементы не разбиваются
-	
-	stencil_node_t sn = snodes[current_cID];  int f = sn.off;  uint64_t tf = toff_cube[sn.tID];  const tile_t* t = cube[sn.tID];	uint64_t m = 0;
-	while((!t || t->check_children(f)) && storage->inc_rank(tf, f)){  // ищем тайл в котором что то есть из подъячеек
-		auto I = storage->forest.find(tf);  // заменить find на какие то операции вроде lower_bound?
-		if(I!=storage->forest.end()){
-			t = &(I->second);  m = t->usage.get_chunk(D, f);
-			if(m) break;
-		} else t = nullptr;  // через два ранга t->check_children уже не работает
-	}
 	chunks -= storage->chunks_buf_sz-chunks_sz;  chunks_sz = storage->chunks_buf_sz;  // очищаем буфер, а то на всех не напасешься?
-	int ai = 0;  // 0:ai  --- полностью обработанный участок чанков
-	int bi = 0;  // ai:bi --- чанки сформированы, но у них не проанализированы пустые ячейки, в data лежит тайл а не данные
-	int ci = 0;  // bi:ci --- заготовки чанков на основе пустых ячеек, в data родительский тайл, в off rank и off, в usage.data toff.
-	for(int i=0, sz=1<<(t->rank()-tile->rank()-1); i<sz; i++){
-		uint64_t u = t->usage.get_chunk(D, i<<D);
-		if(u){
-			if(bi>=storage->chunks_buf_sz){ WMSG("chunks overfull ", bi, storage->chunks_buf_sz); abort(); }
-			Chunk &ch = chunks[bi++]; ch.data = (const T*)t; ch.usage.data = u; ch.off.off = i<<D; ch.rank = t->rank()-tile->rank();
-		}
-	}/*
-	ci = bi;
-	while(ai<ci){
-		while(ai<bi){  // просматриваем пустые ячейки в уже готовых чанках
-			Chunk &ch = chunks[ai++];  t = (const tile_t*)(ch.data); int off = ch.off.off>>(ch.off.rank-(t->rank()-rank()))*D;
-			if(ch.usage.data!=storage->full_mask && t->check_children(off)){  // в маске дырка, но если ниже нет детей то и делать там нечего
-				for(int i: ~ch.usage){
-					uint64_t tf = t->toff; int f = off;  if(!storage->inc_rank(tf, f)) break;  // дальше мельчить сетку нельзя? защита от дурака?
-					if(ci>=storage->chunks_buf_sz){ WMSG("chunks overfull ", ci, storage->chunks_buf_sz); abort(); }
-					Chunk &cch = chunks[ci++];  cch.data = (const T*)t; cch.usage.data = tf;  cch.off.rank = ...					
+	int ai = 0;  // 0:ai  --- участок сформированных чанков, но сформированные чанки могут встречаться и после ai
+	int bi = 1;  // ai:bi --- заготовки чанков на основе пустых ячеек, в data родительский тайл (если есть), в zcurve off, zoff.rank=0, в usage.data toff.	
+	stencil_node_t sn = snodes[current_cID]; chunks[0].data = (const T*)(cube[sn.tID]);  // затравка --- однократное разбиение соседней ячейки
+	chunks[0].usage.data = toff_cube[sn.tID];  chunks[0].zcurve.off = sn.off;  chunks[0].zcurve.rank = 0;  // индикатор затравки rank=0  
+	while(ai<bi){  // цикл по массиву чанков, рассматриваются как заготовки так и сформированные чанки
+		Chunk *ch = chunks+ai;  if(ch->zcurve.rank){ ai++; continue; }  // пропускаем сформированный чанк
+		const tile_t *t = (const tile_t*)(ch->data); uint64_t tf = ch->usage.data; int f = ch->zcurve.off, S0 = tf&31;
+		while((!t || t->check_children(f)) && storage->inc_rank(tf, f)){  // ищем тайл в котором что то есть из подъячеек
+			auto I = storage->forest.find(tf);  // заменить find на какие то операции вроде lower_bound?
+			if(I!=storage->forest.end()){  t = &(I->second);  break; }    // нашли подходящий тайл				
+			else t = nullptr;  // через два ранга t->check_children уже не работает
+		}  // конец поиска тайла, при большом скачке ранга разбиения таких тайлов может быть много, пока что это игнорируем?
+		if(!t || t==(const tile_t*)(ch->data)){	if(ai<bi){ chunks[ai] = chunks[bi--]; } continue; }  // перемещаем с конца последний необработанный чанк
+		for(int sz=f+(1<<(t->rank()-S0)); f<sz; f+=1<<D){  // цикл по чанкам в найденном тайле
+			if(f>=(1<<(R*D))){ // вышли за пределы найденного тайла, нужно добавлять чанки с правильным рангом  x□ ┏━┓ 
+				f = 0; for(int i=0; i<R; i++) dec_rank(tf, f);                                              //  □□ ┗━┛ 
+				for(int S=t->rank(); S>S0+R; S--){                                                          //  ┏━┓┏━┓
+					for(int i=1; i<(1<<D); i++){                                                            //  ┗━┛┗━┛ ...
+						if(bi>=storage->chunks_buf_sz-1){ WMSG("chunks overfull ", bi+1, storage->chunks_buf_sz); abort(); }
+						ch = chunks+(bi++);  ch->data = nullptr;  ch->usage.data = tf; ch->zcurve.off = f+i; ch->zcurve.rank = 0;
+					}
+					dec_rank(tf, f);
 				}
+				break;
 			}
-			ch.data = t->data+off; 
-		}
-		while(bi<ci){  // заполняем заготовки чанков
-		}
-	}
-	 */
-	chunks += ci; return std::span<Chunk>(chunks-ci, ci);
+			if(ch->rank){
+				if(bi>=storage->chunks_buf_sz-1){ WMSG("chunks overfull ", bi+1, storage->chunks_buf_sz); abort(); }
+				ch = chunks+(bi++);  ch->zcurve.rank = 0;
+			}
+			uint64_t u = t->usage.get_chunk(D, f);  
+			if(u){  // окончательно формируем чанк
+				ch->data = t->data+f;  ch->usage.data = u;  ch->zcurve.rank = t->rank()-this->rank;
+				ch->zcurve.off = (((t->toff&zmask)>>5<<(R*D)) + f)&((uint64_t(1)<<(ch->zcurve.rank*D))-1);
+				//               (полная Z-кривая от корня дерева)&(маска оставляющая ch->zcurve.rank бит)
+			} 
+			if(u!=dbits) for(int i: BitMask64((~u)&dbits)){
+					if(ch->rank){  ch = chunks+(bi++);  if(bi>=storage->chunks_buf_sz){ WMSG("chunks overfull ", bi, storage->chunks_buf_sz); abort(); } }
+					ch->data = (const T*)t; ch->usage.data = tf;  ch->zcurve.off = ((f<<D)+i)&((1<<(R*D))-1);  ch->zcurve.rank = 0; 					
+				}						
+		}  // конец цикла по чанкам в найденном тайле
+	}  // конец цикла по массиву чанков
+	chunks += bi; return std::span<Chunk>(chunks-bi, bi);
 }
 //------------------------------------------------------------------------------
 template <typename T, int D, int R, bool cell_based> template <typename Func> auto
