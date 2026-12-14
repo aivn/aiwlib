@@ -3,7 +3,7 @@
 #define AIW_ZCURVE_HPP
 
 /**
- * Copyright (C) 2021-22 Antov V. Ivanov  <aiv.racs@gmail.com>
+ * Copyright (C) 2021-22, 2026 Antov V. Ivanov  <aiv.racs@gmail.com>
  * Licensed under the Apache License, Version 2.0
  **/
 
@@ -64,7 +64,7 @@ namespace aiw{
 		// операторы <<, >> для смены ранга???
 		// изменяет ранг (в любую из сторон), при этом меняется позиция
 		ZCurve chrank(T rank2) const { return ZCurve(rank<rank2? off<<D*(rank2-rank): off>>D*(rank-rank2), rank2); }
-		// отбрасывает старщие биты не влезающие в ранг
+		// отбрасывает старшие биты не влезающие в ранг
 		ZCurve crop2rank() const { return ZCurve(off&RDbits(), rank); }  // работать с готовыми масками?
 
 		// проверяет чистоту позиции (наличие старших бит не влезающих в ранг)

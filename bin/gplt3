@@ -32,7 +32,7 @@
 -r{x,y,z,x2,y2,cb,t,u,v} [<min>]:[<max>] --- задает пределы отрисовки
 -[h]3d|-2d --- включить/выключить 3D режим, -h3d дополнительно включает hidden3d
 -[n]pm3d --- [un]set pm3d map[; set hidden3d], в[ы]ключает режим pm3d                                           
--pm3di Ny,Nx --- включает pm3d и задает число шагов интерполяции по х,y
+-pm3di <Ny>,<Nx> --- включает pm3d и задает число шагов интерполяции по х,y
 -pal <name>[=<values>] --- устанавливает палитру для режима pm3d, для просмотра
   доступных палитр введите gplt -pal 
 -ln [x][y][z][x2][y2][c]|'' --- логарифмический масштаб по указанным осям
@@ -45,6 +45,7 @@
 -[n]par --- включить/выключить параметрический режим
 -[i]smpl|-is <samle1>[,<sample2>] --- устанавливает [iso]samples (число отсчетов), 
                                      -is устанавливает сразу samples и isosamples
+-[n]ist --- [un]set isotropic, включает/выключает одинаковое соотношение осей
 -sm <opts> --- smooth <opts>,  устанавливает сглаживание
 -arw [<tag>#]<from>:<to>[@opts] или [<tag>#]<from>:<len>:<angle>[@opts] --- рисует 
      стрелку, координаты <from> и <to> задаются через запятую
@@ -72,6 +73,15 @@
                                при этом отключается в том числе и сетка
 -ntcl [x][y][z][x2][y2][cb] --- отключает МЕТКИ в тиках к перечисленным осям через 
                                 set tics format "", при этом сетка остается
+-lt <color1>,<color2>,...[@<lw>] --- переопределяет набор типов линий (цвета и общую
+    толщину)  по умолчанию (см. gplt -h set.linetype), каждый цвет задается как
+    имя предустановленного цвета (gllt -h colornames), либо как число 0x...,
+    либо как #....
+-ke <val1>[=<title1>],<val2>[=<title2>]...|<start>:<finish> --- через keyentry добавляет
+    в легенду записи для цветов из linetype (-lt), применяется для описания кривых с
+    цветом var (дполнительного столбца), целочисленные значения <val> задаются либо
+    через запятую либо интервалом <start>:<finish>, при задании через запятую для
+    каждого значения можно указать текст в легенде. По умолчанию включается цветом var
 Дополнительно про макросы, циклы и переменные см. gplt3 -h clif
    
 Copyright (C) 2002--2026 Antov V. Ivanov  <aiv.racs@gmail.com> 
@@ -84,7 +94,7 @@ if len(sys.argv)==1 or sys.argv[-1]=='-h': print(__doc__); exit()
 if len(sys.argv)>2 and sys.argv[1]=='-h':
     cnv_opts = dict([o.split(':') for o in '''tcx:xtics tcy:ytics tcz:ztics tcx2:x2tics tcy2:y2tics tcc:cbtics o:origin ml:margin M:multiplot
     rx:xrange ry:yrange rz:zrange rx2:x2range ry2:y2range rc:cbrange rt:trange ru:urange rv:vrange 3d:splot h3d:splot,hidden3d ln:logscale sz:size 
-    sk:key nk:key w:with par:parametric is:samples,isosamples sm:smooth s:set us:unset o:origin pause:pause'''.split()]) #fn:expressions.functions,plot
+    sk:key nk:key w:with par:parametric is:samples,isosamples sm:smooth s:set us:unset o:origin pause:pause ist:isotropic'''.split()]) #fn:expressions.functions,plot
     gplt_opts, last_keys  = {}, []
     for l in __doc__.split('\n'):
         if not l.strip(): last_keys = []; continue
@@ -111,6 +121,8 @@ if len(sys.argv)>2 and sys.argv[1]=='-h':
 первых двух столбцов (3d). Зависимость от других столбцов может быть задана в скобках:
 file1.dat -U 'x(y) 2*z(x+y)' file{2,3}.dat -U '' file4.dat построит 6 кривых:
 кривые по умолчанию для file{1,2}.dat и по две кривых x(y) 2*z(x+y) для file{2,3}.dat.
+Можно указывать столбцы для отрисовки через запятую, такой синтаксис рекомендуется, 
+например -U 'x,y x+y,z'                 
 ''',  #----------------------
                  'clif': '''
 Обрабатывает аргументы командной строки перед разбором gplt3.
@@ -216,7 +228,8 @@ name=1 (при вызове eval произойдут подстановки nam
 опции разделяются запятыми (без пробелов) и могут идти в любом порядке (кроме =):
    целое_число --- толщина линии
    x{1|2}y{1|2} --- оси отрисовки (см. help axes в gnuplot или gplt3 -h axes)
-   имя_цвета --- цвет линии
+   имя_цвета --- цвет линии, var в качестве цвета означает отрисовку цветом
+                 задаваемым в дополнительном столбце
    =текст --- текст к кривой на легенде, эта опция всегда должна быть последней
    что_то_еще --- стиль отрисовки
 Например -fn x**2@5,red,points,=beta**2 добавляет кривую толщины 5, красного цвета
@@ -251,6 +264,7 @@ name=1 (при вызове eval произойдут подстановки nam
         else:
             team = cnv_opts.get(team[1:], team).split(',') if team.startswith('-') else [team]
             for t in team: print(''.join([l.replace('Press return for more: ','') for l in os.popen( 'echo help %s | gnuplot 2>&1'%t.replace('.',' ') ).readlines()]))
+        if team==['colornames']: os.system('echo show colornames | gnuplot')
     exit()
 #----------------------- read config file --------------------------------------
 fconf, conf = os.path.expanduser('~/.gplt3'), {'pdfview':'evince', 'pngview':'qiv', 'clif':'yes'}
@@ -617,6 +631,7 @@ class NameSpace:
 # gp_mbuf вводится для накопления тела multiplot или просто splot-ов поскольку терминал неопределен
 D3, parametric, multiplot, pm3d, sixel, stdin, use_tmr, pause, data_style, title, smooth, last_mode, debug_mode = [False]*7+['']*4+['empty']+['-debug' in sys.argv]
 gp_pipe, gp_mbuf, filters, fdict, flist, using, data, labels, tics, dlist = (sys.stdout if debug_mode else os.popen('gnuplot', 'w')), [], {}, {}, [], [], [], {}, {}, []
+linetype_sz, keyentry = 8, []
 #gp_write = lambda patt, *args: gp_mbuf.append((line,)+args) if multiplot else gp_pipe.write(patt%args) if args else gp_pipe.write(patt) 
 #def gp_write(patt, *args): print(patt, args); gp_mbuf.append((line,)+args) if multiplot else gp_pipe.write(patt%args)  # на момент вызова может быть неизвестен терминал
 gp_write, tmpfile = (lambda patt, *args: gp_mbuf.append((patt,)+args)),  (lambda ext='.dat':'/tmp/gplt3-%s-%i%s'%(os.getpid(), len(filters), ext))
@@ -635,9 +650,9 @@ def subplot():
         else: postfix = '...'  # м.б. проблемы с хвостом числа?
     data[:] = [src[:-1]+[prefix+(src[-1][pos0:-pos1] if pos1 else src[-1][pos0:])+postfix] if len(src)>2 and src[-1][0]!='!' else src for src in data]  
     #print([x[-1] for x in data])
-    func_scope, curves, last_args = {}, [], []  # func_scope обновляется от каждого dat-файла, curves кортежи (patter, args...)
+    func_scope, curves, last_args, keyentry2curves = {}, [], [], []  # func_scope обновляется от каждого dat-файла, curves кортежи (patter, args...)
     for src in data:  # сначала формируем список всех кривых, потом готовим их отрисовку - надо заранее понять что делать с легендами
-        dscope = dict(src[1])
+        dscope = dict(src[1]);  VAR = ' var 'in dscope.get('@color', '')
         for d in dlist:  #???
             dscope[d[0]] = e = parse(d[1], dscope) if len(d)==2 else (lambda *args: parse(d[1], dict(list(dscope.items())+[kv for kv in zip(d[2:], args)])))
             if isinstance(e, BaseOp): e.name, e.tex = d[0], name2tex(d[0])
@@ -655,12 +670,17 @@ def subplot():
             fname, scope, columns, U, pname = src; func_scope.update(kv for kv in scope.items() if kv[0][0]!='@'); scope = dscope
             #print(len(scope['E']), len(scope['H']))
             if U:
-                BaseOp.call_args = columns[:1+D3];  expr = parse(U, scope)
-                expr, BaseOp.call_args = (expr if type(expr) in (list, tuple, Vec) else list(BaseOp.call_args[:1+D3])+[expr]), []
-            else:  expr = columns[:2+D3]
+                BaseOp.call_args = columns[:1+D3+VAR];  expr = parse(U, scope)
+                expr, BaseOp.call_args = (expr if type(expr) in (list, tuple, Vec) else list(BaseOp.call_args[:1+D3+VAR])+[expr]), []
+            else:  expr = columns[:2+D3+VAR]
             last_args = expr[:-1]
             #curves.append([repr(fname)+(' u (%r):(%r)'+':(%r)'*D3)%tuple(expr), scope, expr, pname, False])
             curves.append([repr(fname)+' u '+('(%r):'*len(expr))[:-1]%tuple(expr), scope, expr, pname, False])
+            if VAR and not keyentry2curves:
+                for k, v in (keyentry if keyentry else [(i, i) for i in range(linetype_sz+1)]):
+                    keyentry2curves.append(['keyentry w %s pt 1 %s lc %i  title \'%%s\''%( #<<< pt 1 ???
+                        scope.get('@style', 'l'), ('lw %s'%scope['@width'] if '@width' in scope else '(_SET_LINE_WIDTH_)'),  k), parse_label(str(v), scope)])
+
     # определяем как будут рисоваться легенды, для управления режимами нужен какой то параметр задаваемый пользователем?
     # print(curves)
     axes, keymode = {}, (0 if len(curves)==1 else 1 if len(set(_2str(c[2][-1], 1) for c in curves if not c[-1]))<=1 else 2)  # 0 - нет, 1 - только имена файлов, 2 - все
@@ -688,7 +708,7 @@ def subplot():
         if '@style' in scope: crv[0] += ' with '+scope['@style']
         if '@width' in scope: crv[0] += ' lw '+scope['@width']
         elif not data_style: crv[0] += ' (_SET_LINE_WIDTH_) '
-        if '@color' in scope: crv[0] += ' lc "%s"'%scope['@color']
+        if '@color' in scope: crv[0] += ' lc %s'%scope['@color']
         if not any(x in scope for x in ('@color', '@width', '@style')) and data_style: crv[0] += ' with '+data_style
     for k, LT in axes.items():  # расстановка меток по осям
         if keymode==4 and len(LT[0])==2: LT[0].pop(len(data[0])>2)  # приоритет имеет метка из заголовка файла
@@ -698,10 +718,11 @@ def subplot():
         if lbl_text: LT[0][:] = [parse_label(lbl_text, func_scope)]  # в пустом scope? А как еще?
         code = "set %slabel '%s'"%(k[0] if k[-1]=='1' else k, ', '.join(['%s']*len(LT[0])))
         if '@offset' in lbl_opt: code += ' offset '+lbl_opt['@offset'] 
-        if '@color' in lbl_opt: code += ' textcolor "%s"'%lbl_opt['@color']
+        if '@color' in lbl_opt: code += ' textcolor %s'%lbl_opt['@color']
         if '@rotate' in lbl_opt: code += ' rotate by '+lbl_opt['@rotate']
         gp_write(code+'\n', *LT[0])
     if title: gp_write("set title '%s'\n", parse_label(title, func_scope)) # титул выводится после всего для доступа к информации от кривых
+    curves += keyentry2curves
     gp_write('s'*D3+'plot '+', '.join(p[0] for p in curves)+'\n', *sum([p[1:] for p in curves], []))  # <== plot идет последним!
     data[:] = []  # обязательно очищает data
     global_func_scope.update(func_scope)
@@ -760,7 +781,9 @@ def parse_dog_attr(arg):
     arg, opt = (arg.rsplit('@', 1)+[''])[:2]; res, opt = {}, opt.split(',') if opt else []
     while opt:
         x = opt.pop(0)
-        if x.startswith('#') or x in gp_colors or x.endswith('variable') or x.startswith('palette'): res['@color'] = x 
+        #if x.startswith('#') or x in gp_colors or x.endswith('variable') or x.startswith('palette'): res['@color'] = '"%s"'%x 
+        if x.startswith('#') or x in gp_colors: res['@color'] = '"%s"'%x 
+        elif x=='var': res['@color'] = ' var '
         elif x.isdigit(): res['@width'] = x
         elif x in ('x1y1', 'x1y2', 'x2y1', 'x2y2'): res['@axes'] = x
         elif not x.startswith('='): res['@style'] = x
@@ -871,7 +894,7 @@ sz2str = lambda sz: [p%(sz/d) for d, p in ((2**40,'%.4fT'), (2**30,'%.3fG'), (2*
 #-----------------------------  main loop  -------------------------------------
 history, hstart, ifiles, connects = [], 0, [], {}
 double_opts = set('''raw s us sv ln sk sz sm smpl ismpl is p tcx tcy tcz tcx2 tcy2 tccb ttl def rx ry rz rx2 ry2 rcb rt ru rv
-w ds lbx lby lbz lbx2 lby2 lbcb pal U u fn def o M to tof i arw lbl pm3di ml mr mt mb ntc ntcl'''.split())
+w ds lbx lby lbz lbx2 lby2 lbcb pal U u fn def o M to tof i arw lbl pm3di ml mr mt mb ntc ntcl lt ke'''.split())
 #'3d h3d 2d pm3d npm3d par npar sixel nsixel nk nav'
 plot_arg, iopt, opt_seq = '', 0, clif(sys.argv[1:]) if conf['clif'] in 'Yes yes YES Y y On ON on 1 True true TRUE'.split() else sys.argv[1:]
 
@@ -893,6 +916,8 @@ while iopt<len(opt_seq):
     elif opt=='-sixel': gp_write('set term sixelgd\n'); sixel = True; del history[-1]
     elif opt=='-nsixel': gp_write('unset term\n'); sixel = False; del history[-1]
     elif opt=='-nk': gp_write('unset key\n')
+    elif opt=='-ist': gp_write('set isotropic\n')
+    elif opt=='-nist': gp_write('unset isotropic\n')
     elif opt=='-nav': conf['pdfview'] = conf['pngview'] = ''
     elif opt in ('-tex-num', '-no-tex-num'): conv_tex_num = opt=='-tex-num'
     elif opt in ('-tmr', '-no-tmr'): use_tmr = opt=='-tmr'
@@ -933,6 +958,15 @@ while iopt<len(opt_seq):
     elif opt=='-ntcl':
         for x in ('x', 'y', 'z', 'x2', 'y2', 'cb'):
             if x in arg: gp_write('set %stics format ""\n'%x)
+    elif opt=='-lt':
+        gp_write('unset for [i=1:%i] linetype i\n'%linetype_sz)
+        arg, lw = arg.split('@') if '@' in arg else (arg, '');  lw = 'lw '+lw if lw else ''
+        for i, c in enumerate(arg.split(',')): gp_write('set linetype %i lc rgb %s %s\n'%(i+1, (c if c.startswith('0x') else '"%s"'%c), lw))
+        linetype_sz = len(arg.split(','));  gp_write('set linetype cycle %i\n'%linetype_sz)
+    elif opt=='-ke':
+        keyentry_attr = {}
+        if ':' in arg: a, b = map(int, arg.split(':'));  keyentry = [(i, i) for i in range(a, b+1)]
+        else: keyentry = [(int(x.split('=', 1)[0]), x.split('=', 1)[1]) if '=' in x else (int(x), x) for x in arg.split(',')]
     elif opt in ('-rx', '-ry', '-rz', '-rx2', '-ry2', '-rcb', '-rt', '-ru', '-rv'): gp_write('set %srange [%s]\n'%(opt[2:], arg))
     elif opt=='-ttl': title = arg
     elif opt in ('-w', '-ds'): data_style = arg

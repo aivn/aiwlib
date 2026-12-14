@@ -287,50 +287,61 @@ TiledAdaptiveMesh<T, D, R, cell_based>::BItem::operator [] (int cID) noexcept { 
 	drank_ = 0; stile = nullptr; soff = -1; return nullptr;
 }
 //------------------------------------------------------------------------------
+template <typename T, int D, int R, bool cell_based> TiledAdaptiveMesh<T, D, R, cell_based>::Chunk*
+TiledAdaptiveMesh<T, D, R, cell_based>::Item::new_chunk(int &i){  ///< выделяет новый чанк из буфера
+	if(i>=storage->chunks_buf_sz){ WMSG("chunks overfull ", i, storage->chunks_buf_sz); abort(); }
+	Chunk *ch = chunks+(i++); ch->data = nullptr; ch->usage.data = 0; ch->zcurve.off = 0; ch->zcurve.rank = 0;
+	return ch;
+}
+//------------------------------------------------------------------------------
 template <typename T, int D, int R, bool cell_based> std::span<typename TiledAdaptiveMesh<T, D, R, cell_based>::Chunk>
 TiledAdaptiveMesh<T, D, R, cell_based>::Item::subcells(){
 	if(!cell_based) return std::span<Chunk>();  // в node_based сетках элементы не разбиваются
 	chunks -= storage->chunks_buf_sz-chunks_sz;  chunks_sz = storage->chunks_buf_sz;  // очищаем буфер, а то на всех не напасешься?
 	int ai = 0;  // 0:ai  --- участок сформированных чанков, но сформированные чанки могут встречаться и после ai
-	int bi = 1;  // ai:bi --- заготовки чанков на основе пустых ячеек, в data родительский тайл (если есть), в zcurve off, zoff.rank=0, в usage.data toff.	
-	stencil_node_t sn = snodes[current_cID]; chunks[0].data = (const T*)(cube[sn.tID]);  // затравка --- однократное разбиение соседней ячейки
-	chunks[0].usage.data = toff_cube[sn.tID];  chunks[0].zcurve.off = sn.off;  chunks[0].zcurve.rank = 0;  // индикатор затравки rank=0  
+	int bi = 0;  // ai:bi --- заготовки чанков на основе пустых ячеек, в data родительский тайл (если есть), в zcurve off, zoff.rank=0, в usage.data toff.
+	stencil_node_t sn = snodes[current_cID];  Chunk *ch = new_chunk(bi);  // затравка --- однократное разбиение соседней ячейки
+	ch->data = (const T*)(cube[sn.tID]);  ch->usage.data = toff_cube[sn.tID];  ch->zcurve.off = sn.off;
 	while(ai<bi){  // цикл по массиву чанков, рассматриваются как заготовки так и сформированные чанки
-		Chunk *ch = chunks+ai;  if(ch->zcurve.rank){ ai++; continue; }  // пропускаем сформированный чанк
-		const tile_t *t = (const tile_t*)(ch->data); uint64_t tf = ch->usage.data; int f = ch->zcurve.off, S0 = tf&31;
+		ch = chunks+ai;  if(ch->zcurve.rank){ ai++; continue; }  // пропускаем сформированный чанк
+		const tile_t *t = (const tile_t*)(ch->data);  uint64_t tf = ch->usage.data;  int f = ch->zcurve.off, S0 = tf&31;
 		while((!t || t->check_children(f)) && storage->inc_rank(tf, f)){  // ищем тайл в котором что то есть из подъячеек
 			auto I = storage->forest.find(tf);  // заменить find на какие то операции вроде lower_bound?
 			if(I!=storage->forest.end()){  t = &(I->second);  break; }    // нашли подходящий тайл				
 			else t = nullptr;  // через два ранга t->check_children уже не работает
-		}  // конец поиска тайла, при большом скачке ранга разбиения таких тайлов может быть много, пока что это игнорируем?
-		if(!t || t==(const tile_t*)(ch->data)){	if(ai<bi){ chunks[ai] = chunks[bi--]; } continue; }  // перемещаем с конца последний необработанный чанк
-		for(int sz=f+(1<<(t->rank()-S0)); f<sz; f+=1<<D){  // цикл по чанкам в найденном тайле
-			if(f>=(1<<(R*D))){ // вышли за пределы найденного тайла, нужно добавлять чанки с правильным рангом  x□ ┏━┓ 
-				f = 0; for(int i=0; i<R; i++) dec_rank(tf, f);                                              //  □□ ┗━┛ 
-				for(int S=t->rank(); S>S0+R; S--){                                                          //  ┏━┓┏━┓
-					for(int i=1; i<(1<<D); i++){                                                            //  ┗━┛┗━┛ ...
-						if(bi>=storage->chunks_buf_sz-1){ WMSG("chunks overfull ", bi+1, storage->chunks_buf_sz); abort(); }
-						ch = chunks+(bi++);  ch->data = nullptr;  ch->usage.data = tf; ch->zcurve.off = f+i; ch->zcurve.rank = 0;
-					}
-					dec_rank(tf, f);
-				}
-				break;
-			}
-			if(ch->rank){
-				if(bi>=storage->chunks_buf_sz-1){ WMSG("chunks overfull ", bi+1, storage->chunks_buf_sz); abort(); }
-				ch = chunks+(bi++);  ch->zcurve.rank = 0;
-			}
-			uint64_t u = t->usage.get_chunk(D, f);  
+		}  // конец поиска тайла, при большом скачке ранга разбиения таких тайлов может быть много
+		// раз t не изменен значит тайл не найден ==> перемещаем с конца последний необработанный чанк
+		if(!t || t==(const tile_t*)(ch->data)){ if(ai<bi){ chunks[ai] = chunks[bi--]; }  continue; }      
+		if(ai<bi) chunks[ai] = chunks[--bi];  else bi--;  // удаляем текущий чанк из буфера, он больше ненужен
+		int f0 = f;  // первый проход - формируем чанки, больше ничего не делаем что бы не фрагментировать данные
+		for(int sz=f+(1<<D*(t->rank()-S0)); f<sz && f<(1<<(R*D)); f+=1<<D){  // цикл по чанкам в найденном тайле
+			uint64_t u = t->usage.get_chunk(D, f); 
 			if(u){  // окончательно формируем чанк
-				ch->data = t->data+f;  ch->usage.data = u;  ch->zcurve.rank = t->rank()-this->rank;
-				ch->zcurve.off = (((t->toff&zmask)>>5<<(R*D)) + f)&((uint64_t(1)<<(ch->zcurve.rank*D))-1);
+				ch = new_chunk(bi);
+				ch->data = t->data+f;  ch->usage.data = u;  ch->zcurve.rank = t->rank()-this->rank();
+				ch->zcurve.off = (((t->toff&storage->zmask)>>5<<(R*D)) + f)&((uint64_t(1)<<(ch->zcurve.rank*D))-1);
 				//               (полная Z-кривая от корня дерева)&(маска оставляющая ch->zcurve.rank бит)
-			} 
-			if(u!=dbits) for(int i: BitMask64((~u)&dbits)){
-					if(ch->rank){  ch = chunks+(bi++);  if(bi>=storage->chunks_buf_sz){ WMSG("chunks overfull ", bi, storage->chunks_buf_sz); abort(); } }
-					ch->data = (const T*)t; ch->usage.data = tf;  ch->zcurve.off = ((f<<D)+i)&((1<<(R*D))-1);  ch->zcurve.rank = 0; 					
-				}						
+			}
 		}  // конец цикла по чанкам в найденном тайле
+		f = f0;  // второй проход - добавляем затравки для дырок
+		for(int sz=f+(1<<D*(t->rank()-S0)); f<sz && f<(1<<(R*D)); f+=1<<D){  // цикл по чанкам в найденном тайле			
+			uint64_t u = t->usage.get_chunk(D, f);   WMSG(f, u);
+			if(u!=full_chunk_mask){
+				for(int i: BitMask64((~u)&full_chunk_mask)){
+					ch = new_chunk(bi);  ch->data = (const T*)t; ch->usage.data = tf;  ch->zcurve.off = (f+i)&rdbits;
+				}
+			}
+		}  // конец цикла по чанкам в найденном тайле
+
+		if(f>=(1<<(R*D))){  // вышли за пределы найденного тайла, нужно добавлять чанки с правильным рангом  x□ ┏━┓ 
+			f = 0; for(int i=0; i<R; i++) storage->dec_rank(tf, f);                                      //  □□ ┗━┛ 
+			for(int S=t->rank(); S>S0+R; S--){                                                           //  ┏━┓┏━┓
+				for(int i=1; i<(1<<D); i++){                                                             //  ┗━┛┗━┛ ...
+					ch = new_chunk(bi); ch->usage.data = tf; ch->zcurve.off = f+i;
+				}
+				storage->dec_rank(tf, f);
+			}
+		}
 	}  // конец цикла по массиву чанков
 	chunks += bi; return std::span<Chunk>(chunks-bi, bi);
 }
@@ -438,7 +449,7 @@ TiledAdaptiveMesh<T, D, R, cell_based>::Item::split(bool rm_parent, int message)
 			if(0<=z && z<(1<<R*D)) /*if(!tile->usage[z])*/ add_tbl[z] = cr;  // всегда добавляем узел, даже если он есть - что бы его не убило
 			else {  // попали в соседний тайл
 				Ind<D> tpos2 = tpos;  for(int i=0; i<D; i++) if(p0[i]+dp[i]<0) tpos2[i]--;
-				patch_other(storage->tpos2toff(tpos2, rank()+1)).table[(z0+z)&((1<<R*D)-1)] = cr;  
+				patch_other(storage->tpos2toff(tpos2, rank()+1)).table[(z0+z)&rdbits] = cr;  
 			}
 		}
 	}
@@ -709,8 +720,17 @@ TiledAdaptiveMesh<T, D, R, cell_based>::for_each(Func func, uint32_t rmask, uint
 		tile_t *tile = (*pttable)[tID]; if(!((1<<tile->rank())&rmask) || !(tile->groups&groups)) continue;
 		BItem &item = items[omp_get_thread_num()];  tot_tiles++;
 		bool is_bound = config_item(item, tile);  uint64_t new_groups = 0;
-		if(is_bound) for(int f: tile->usage){  item.prepare(f); func(tile->data[f], item);         new_groups |= item.groups;    tot_count++; }
-		else{ for(int f=0; f<(1<<R*D); f++){    item.prepare(f); func(tile->data[f], (Item&)item); new_groups |= item.groups;  } tot_count += 1<<R*D; }
+		if(is_bound){
+			for(int f: tile->usage){
+				item.prepare(f); func(tile->data[f], item);        new_groups |= item.groups;
+				tot_count++;
+			}
+		} else {
+			for(int f=0; f<(1<<R*D); f++){
+				item.prepare(f); func(tile->data[f], (Item&)item); new_groups |= item.groups;
+			}
+			tot_count += 1<<R*D;
+		}
 		tile->groups = new_groups;
 	}
 	// WMSG(1);

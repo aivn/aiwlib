@@ -9,11 +9,13 @@
 
 #include <cstdint>
 #include <algorithm>
+#include <iostream>
 
 namespace aiw{
 	//--------------------------------------------------------------------------
 	struct BitMask64{
 		uint64_t data = 0;
+		BitMask64(uint64_t data_=0): data(data_){}
 
 		int size() const { return __builtin_popcountl(data); }
 		bool operator [](int i) const { return data&(uint64_t(1)<<i); }
@@ -22,6 +24,7 @@ namespace aiw{
 		int uid(int i) const { return  __builtin_popcountl(data&(~uint64_t(0)>>(64-i))); }  ///< возвращает число ненулевых битов до i-й позиции
 		int min() const { return __builtin_ctzl(data); }
 		int max() const { return 63-__builtin_clzl(data); }
+		BitMask64 operator ~ () const { return BitMask64(~data); }
 		
 		class Iterator{
 			uint64_t data; int pos;
@@ -38,11 +41,19 @@ namespace aiw{
 		Iterator end() const { return Iterator(); }
 	};
 	//--------------------------------------------------------------------------
+	inline std::ostream& operator << (std::ostream &S, const BitMask64 &bm){
+		auto old = S.setf(std::ios::hex, std::ios::basefield);
+		(S<<std::hex<<bm.data).setf(old, std::ios::basefield);
+		return S;
+	}
+	//--------------------------------------------------------------------------
 	template <int N> class BitMask {  // параметризовать по типу?
+	protected:
 		static const int sz = N/64+bool(N%64);
 		uint64_t p[sz];  // счетчик с числом единиц?
 		int count = 0;
 	public:
+		// uint64_t operator(int i) const { return data[i]; }
 		int size0() const { int res = 0; for(int i=0; i<sz; i++){ res += __builtin_popcountl(p[i]); } return res; }
 		int size() const { return count; }
 		void fill(bool x){
@@ -64,12 +75,12 @@ namespace aiw{
 		}
 		void swap(BitMask &other){ std::swap(p, other.p);  std::swap(count, other.count); }
 		
-		bool get(int i) const { return p[i/64]&(uint64_t(1)<<i%64); }
+		bool get(int i) const { return p[i>>6]&(uint64_t(1)<<(i&63)); }
 		bool operator [](int i) const { return get(i); }
 		void set(int i, bool x=true){
-			uint64_t mask = uint64_t(1)<<(i%64);
-			if(x){ count += !bool(p[i/64]&mask); p[i/64] |=  mask; }
-			else{  count -=  bool(p[i/64]&mask); p[i/64] &= ~mask; }
+			uint64_t mask = uint64_t(1)<<(i&63);
+			if(x){ count += !bool(p[i>>6]&mask); p[i>>6] |=  mask; }
+			else{  count -=  bool(p[i>>6]&mask); p[i>>6] &= ~mask; }
 		}
 		void insert(int i){ set(i); }           // as std::set<int> 
 		void remove(int i){ set(i, false); }    // as std::set<int>
@@ -138,18 +149,26 @@ namespace aiw{
 			count = size0(); 
 			return *this;
 		}
-		// bool chunk(int i, uint64_t mask, bool on) const { return ((p[i/64]>>(i%64))&mask)==mask*on; }
-		bool check_chunk(const int D, int i, bool on=true) const { uint64_t m = (~uint64_t(0))>>(64-(1<<D));  return ((p[i/64]>>(i%64))&m)==m*on; }
-		uint64_t get_chunk(const int D, int i) const { uint64_t m = (~uint64_t(0))>>(64-(1<<D));  return (p[i/64]>>(i%64))&m; }
-		void set_chunk(const int D, int i){ uint64_t m = (~uint64_t(0))>>(64-(1<<D));  p[i/64] |= m<<(i%64); }
+		// bool chunk(int i, uint64_t mask, bool on) const { return ((p[i>>6]>>(i&63))&mask)==mask*on; }
+		bool check_chunk(const int D, int i, bool on=true) const {
+			uint64_t m = (~uint64_t(0))>>(64-(1<<D));
+			return ((p[i>>6]>>(i&63))&m)==m*on;
+		}
+		uint64_t get_chunk(const int D, int i) const { uint64_t m = (~uint64_t(0))>>(64-(1<<D));  return (p[i>>6]>>(i&63))&m; }
+		void set_chunk(const int D, int i){ uint64_t m = (~uint64_t(0))>>(64-(1<<D));  p[i>>6] |= m<<(i&63); }
 		
 		int uid(int i) const {  ///< возвращает число ненулевых битов до i-й позиции
-			int r = 0, k = 0; for(int n=i/64; k<n; k++) r += __builtin_popcountl(p[k]);
-			return  r+__builtin_popcountl(p[k]&(~uint64_t(0)>>(64-i%64)));
+			int r = 0, k = 0; for(int n=i>>6; k<n; k++) r += __builtin_popcountl(p[k]);
+			return  r+__builtin_popcountl(p[k]&(~uint64_t(0)>>(64-(i&63))));
 		}
 		// добавить срезы?
 		// operator ~ ?
 	};
+	//--------------------------------------------------------------------------
+	template <int N> std::ostream& operator << (std::ostream &S, const BitMask<N> &bm){
+		for(int i=N/4+bool(N%4)-1; i>=0; i--) S<<("0123456789abcdef"[bm.get_chunk(2, i*4)]);
+		return S;
+	}
 	//--------------------------------------------------------------------------
 }   // end of namespace aiw
 #endif //AIW_BITMASK_HPP
